@@ -92,6 +92,9 @@ def main():
     a = ap.parse_args()
 
     if a.list:
+        if not os.path.isdir(os.path.join(STUDIO, "system")):
+            raise SystemExit(f"No Bambu Studio presets found in {STUDIO}. Install Bambu Studio from "
+                             "Flathub and open it once so it downloads its system presets.")
         for kind in ("machine", "process", "filament"):
             names = sorted({j["name"] for j in all_presets(kind) if j.get("instantiation", "true") != "false"})
             print(f"## {kind} ({len(names)})")
