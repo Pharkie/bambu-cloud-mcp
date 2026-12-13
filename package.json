@@ -1,0 +1,30 @@
+{
+  "name": "bambu-cloud-mcp",
+  "version": "1.0.0",
+  "description": "MCP server for Bambu Lab printers that keeps cloud mode: Bambu Studio's own networking plugin for control and printing, slicing, plate previews, camera, print history and MakerWorld",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "bambu-cloud-mcp": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsc --watch",
+    "build:agent": "make -C agent",
+    "login": "node scripts/makerworld-login.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "basic-ftp": "^5.0.5",
+    "mqtt": "^5.10.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

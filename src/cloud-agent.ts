@@ -1,0 +1,130 @@
+import { spawn, ChildProcessWithoutNullStreams } from "child_process";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { fileURLToPath } from "url";
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Talks to `agent/bambu_agent`, a small C++ bridge that loads Bambu Lab's own networking plugin
+ * (the one Bambu Studio uses) inside the Bambu Studio Flatpak. This gives cloud-mode printers the
+ * same command path Bambu Studio has, without LAN-only or Developer Mode.
+ */
+export interface AgentReply {
+  id: number;
+  ok: boolean;
+  [k: string]: any;
+}
+
+const STUDIO_CONFIG = path.join(os.homedir(), ".var/app/com.bambulab.BambuStudio/config/BambuStudio");
+
+export function defaultAgentPath(): string {
+  if (process.env.BAMBU_AGENT_BIN) return process.env.BAMBU_AGENT_BIN;
+  // dist/cloud-agent.js -> ../agent/bambu_agent
+  return path.resolve(__dirname, "..", "agent", "bambu_agent");
+}
+
+function slicerUuid(): string {
+  try {
+    const raw = fs.readFileSync(path.join(STUDIO_CONFIG, "BambuStudio.conf"), "utf8");
+    const json = JSON.parse(raw.slice(raw.indexOf("{")));
+    return json?.app?.slicer_uuid || "";
+  } catch {
+    return "";
+  }
+}
+
+export class CloudAgent {
+  private proc?: ChildProcessWithoutNullStreams;
+  private buf = "";
+  private nextId = 1;
+  private pending = new Map<number, (r: AgentReply) => void>();
+  private ready?: Promise<AgentReply>;
+  private accessCode = "";
+
+  constructor(private bin = defaultAgentPath()) {}
+
+  static available(): boolean {
+    return fs.existsSync(defaultAgentPath()) &&
+      fs.existsSync(path.join(STUDIO_CONFIG, "plugins", "libbambu_networking.so"));
+  }
+
+  setAccessCode(code: string) {
+    if (code && code !== this.accessCode) {
+      this.accessCode = code;
+      this.stop(); // restart with the new environment on next use
+    }
+  }
+
+  private start(): Promise<AgentReply> {
+    if (this.ready) return this.ready;
+    const args = [
+      "run",
+      `--command=${this.bin}`,
+      `--filesystem=${path.dirname(this.bin)}`,
+      `--filesystem=${os.homedir()}`,
+      `--env=BAMBU_SLICER_UUID=${slicerUuid()}`,
+      ...(this.accessCode ? [`--env=BAMBU_ACCESS_CODE=${this.accessCode}`] : []),
+      "com.bambulab.BambuStudio",
+    ];
+    this.proc = spawn("flatpak", args, { stdio: ["pipe", "pipe", "pipe"] });
+    this.ready = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("bambu_agent did not start within 60 s")), 60000);
+      this.proc!.stdout.on("data", (d: Buffer) => {
+        this.buf += d.toString();
+        let nl;
+        while ((nl = this.buf.indexOf("\n")) >= 0) {
+          const line = this.buf.slice(0, nl).trim();
+          this.buf = this.buf.slice(nl + 1);
+          if (!line.startsWith("{")) continue;
+          let msg: any;
+          try { msg = JSON.parse(line); } catch { continue; }
+          if (msg.ready !== undefined) {
+            clearTimeout(timer);
+            if (!msg.logged_in) reject(new Error("Bambu Studio is not logged in on this computer. Open Bambu Studio and sign in once."));
+            else resolve(msg);
+          } else if (typeof msg.id === "number" && this.pending.has(msg.id)) {
+            this.pending.get(msg.id)!(msg);
+            this.pending.delete(msg.id);
+          }
+        }
+      });
+      this.proc!.on("exit", () => {
+        clearTimeout(timer);
+        for (const cb of this.pending.values()) cb({ id: -1, ok: false, error: "bambu_agent exited" });
+        this.pending.clear();
+        this.ready = undefined;
+        this.proc = undefined;
+      });
+    });
+    this.ready.catch(() => this.stop());
+    return this.ready;
+  }
+
+  stop() {
+    this.proc?.kill();
+    this.proc = undefined;
+    this.ready = undefined;
+  }
+
+  async call(cmd: string, params: Record<string, any> = {}, timeoutMs = 30000): Promise<AgentReply> {
+    await this.start();
+    const id = this.nextId++;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        resolve({ id, ok: false, error: `bambu_agent '${cmd}' timed out` });
+      }, timeoutMs);
+      this.pending.set(id, (r) => { clearTimeout(timer); resolve(r); });
+      this.proc!.stdin.write(JSON.stringify({ id, cmd, ...params }) + "\n");
+    });
+  }
+}
+
+let shared: CloudAgent | undefined;
+export function getCloudAgent(): CloudAgent | undefined {
+  if (process.env.BAMBU_TRANSPORT === "lan") return undefined;
+  if (!CloudAgent.available()) return undefined;
+  if (!shared) shared = new CloudAgent();
+  return shared;
+}

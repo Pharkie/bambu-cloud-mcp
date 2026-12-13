@@ -1,0 +1,99 @@
+# Bambu Cloud MCP
+
+[![build](https://github.com/abdel-darwish-27/bambu-cloud-mcp/actions/workflows/build.yml/badge.svg)](https://github.com/abdel-darwish-27/bambu-cloud-mcp/actions/workflows/build.yml)
+
+Let an AI assistant run your Bambu Lab printer: find models on MakerWorld, slice, check
+overhangs, print, and watch the camera. Your printer stays in **cloud mode**, so Bambu Handy keeps
+working. No LAN-only mode, no Developer Mode.
+
+## Find
+
+<img src="docs/makerworld-search.png" width="100%" alt="makerworld_search results for benchy">
+
+`makerworld_search` · `makerworld_model` · `makerworld_download`
+
+## Check
+
+<img src="docs/analyze.png" width="100%" alt="analyze_model overhang check on 3DBenchy">
+
+`analyze_model` colours overhangs by angle, views from above and below, and ranks orientations.
+
+## Slice
+
+<p align="center"><img src="docs/slice.png" width="60%" alt="slice_for_print preview of 3DBenchy"></p>
+
+`slice_for_print` uses your own Bambu Studio presets · `preview_plate`
+
+## Print and watch
+
+<p align="center"><img src="docs/camera.png" width="70%" alt="camera_snapshot from an X1 chamber camera"></p>
+
+`print_file` · `camera_snapshot` · `get_status` · `print_history` · `pause_print` · `stop_print`
+
+<details>
+<summary><b>All tools</b></summary>
+
+| Area | Tools |
+| --- | --- |
+| Status | `get_status`, `get_version`, `list_printers`, `print_history` |
+| Control | `pause_print`, `resume_print`, `stop_print`, `skip_objects`, `set_speed`, `set_light`, `set_temperature`, `send_gcode` |
+| Printing | `slice_for_print`, `preview_plate`, `print_file`, `start_print` (file on the SD card) |
+| Printability | `analyze_model` |
+| Camera | `camera_snapshot`, `set_recording`, `set_timelapse` |
+| AMS | `change_filament`, `unload_filament`, `set_nozzle` |
+| Files | `list_files`, `upload_file`, `download_file`, `delete_file` |
+| MakerWorld | `makerworld_search`, `makerworld_model`, `makerworld_download` |
+| Fleet | `add_printer`, `remove_printer`, `reconnect_printer` |
+
+Image results come back as MCP image content, so the assistant can see them.
+</details>
+
+## How it stays in cloud mode
+
+Bambu Studio talks to printers through Bambu's own networking plugin. `agent/bambu_agent` loads
+that same plugin inside the Bambu Studio Flatpak, signed in as you, and calls it the way Bambu
+Studio's source does. No keys are extracted or bundled.
+
+The camera needs no setting change either: X1 printers record the chamber camera to the SD card
+while printing, and `camera_snapshot` decodes the newest frame from that file.
+
+## Install
+
+Needs Linux, Bambu Studio from Flathub (signed in once), Node 18+, `g++`, `make`, `curl`,
+`ffmpeg` and Python 3 with Pillow.
+
+```bash
+git clone https://github.com/abdel-darwish-27/bambu-cloud-mcp.git
+cd bambu-cloud-mcp
+npm install && npm run build && npm run build:agent
+python3 scripts/export-presets.py --list          # then export your machine/process/filament presets
+```
+
+```json
+{ "mcpServers": { "bambu": { "command": "node", "args": ["/path/to/bambu-cloud-mcp/dist/index.js"] } } }
+```
+
+Then ask the assistant to `add_printer` (IP, access code and serial from the printer screen).
+For MakerWorld downloads, run `npm run login` once.
+
+## Try asking
+
+> Find a cable organiser on MakerWorld, check it for overhangs, slice it in PLA and show me the plate.
+
+> Is anything printing? Send me a camera shot.
+
+> Pause the printer.
+
+## Status
+
+Tested on an X1 (firmware 01.11) with Bambu Studio 2.08.02. Working: status, cloud commands,
+print history, files, slicing, previews, overhang check, camera frames, MakerWorld search.
+Not yet confirmed: `print_file` end to end, pause/stop on a live print, MakerWorld download.
+Linux only for now.
+
+## Credits
+
+Built on [griches/bambu-mcp](https://github.com/griches/bambu-mcp) (MIT). Server code is MIT;
+`agent/` is AGPL-3.0 because it uses a header from [Bambu Studio](https://github.com/bambulab/BambuStudio).
+Images show [3DBenchy](https://www.3dbenchy.com/) by Creative Tools (CC BY-ND 4.0) and MakerWorld
+listings by their creators. Not affiliated with Bambu Lab.

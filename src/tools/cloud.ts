@@ -1,0 +1,355 @@
+import { z } from "zod";
+import { execFile } from "child_process";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { fileURLToPath } from "url";
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { FleetManager, PrinterConnection } from "../fleet-manager.js";
+import { getCloudAgent } from "../cloud-agent.js";
+
+const ROOT = path.resolve(__dirname, "..", "..");
+const PRESET_DIR = process.env.BAMBU_PRESET_DIR || path.join(os.homedir(), ".bambu-mcp", "presets");
+const WORK_DIR = process.env.BAMBU_WORK_DIR || path.join(os.homedir(), ".bambu-mcp", "work");
+const MW = "https://makerworld.com/api/v1";
+
+type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] as Content[] });
+
+function run(cmd: string, args: string[], timeoutMs: number): Promise<{ code: number; out: string; err: string }> {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 20 * 1024 * 1024 }, (e, stdout, stderr) => {
+      const code = e ? (typeof (e as any).code === "number" ? (e as any).code : 1) : 0;
+      resolve({ code, out: stdout || "", err: stderr || "" });
+    });
+  });
+}
+
+function imageFile(p: string): Content {
+  const ext = path.extname(p).toLowerCase();
+  return { type: "image", data: fs.readFileSync(p).toString("base64"), mimeType: ext === ".png" ? "image/png" : "image/jpeg" };
+}
+
+// MakerWorld sits behind Cloudflare, which rejects Node's built-in fetch TLS fingerprint; curl is accepted.
+function curl(url: string, headers: Record<string, string> = {}, maxBytes = 50_000_000): Promise<{ status: number; body: Buffer; type: string }> {
+  return new Promise((resolve) => {
+    const args = ["-s", "-L", "-m", "60", "-A", "Mozilla/5.0", "-w", "\n%{http_code} %{content_type}", url];
+    for (const [k, v] of Object.entries(headers)) args.push("-H", `${k}: ${v}`);
+    execFile("curl", args, { encoding: "buffer", maxBuffer: maxBytes }, (_e, stdout) => {
+      const buf = stdout as unknown as Buffer;
+      const nl = buf.lastIndexOf(0x0a);
+      const tail = buf.subarray(nl + 1).toString().split(" ");
+      resolve({ status: parseInt(tail[0] || "0", 10), type: (tail[1] || "").split(";")[0], body: buf.subarray(0, nl) });
+    });
+  });
+}
+async function curlJson(url: string, headers: Record<string, string> = {}): Promise<{ status: number; json: any }> {
+  const r = await curl(url, { Accept: "application/json", ...headers });
+  let json: any = {};
+  try { json = JSON.parse(r.body.toString()); } catch {}
+  return { status: r.status, json };
+}
+
+// Fetch an image and shrink it to <= 640 px wide JPEG (MakerWorld serves multi-MB PNGs as octet-stream)
+async function imageUrl(url: string): Promise<Content | null> {
+  const r = await curl(url);
+  if (r.status !== 200 || r.body.length < 100) return null;
+  const tmp = path.join(os.tmpdir(), `bambu_img_${process.pid}_${Date.now()}`);
+  fs.writeFileSync(tmp, r.body);
+  const out = `${tmp}.jpg`;
+  const f = await run("ffmpeg", ["-loglevel", "error", "-y", "-i", tmp, "-vf", "scale='min(640,iw)':-2", "-q:v", "4", out], 30000);
+  fs.rmSync(tmp, { force: true });
+  if (f.code !== 0 || !fs.existsSync(out)) return null;
+  const img = imageFile(out);
+  fs.rmSync(out, { force: true });
+  return img;
+}
+
+function one(fleet: FleetManager, printer?: string): PrinterConnection {
+  const p = fleet.resolvePrinters(printer);
+  if (p.length !== 1) throw new Error("Choose one printer for this tool.");
+  return p[0];
+}
+
+function makerworldToken(): string | undefined {
+  if (process.env.MAKERWORLD_TOKEN) return process.env.MAKERWORLD_TOKEN;
+  const f = path.join(os.homedir(), ".bambu-mcp", "makerworld_token");
+  return fs.existsSync(f) ? fs.readFileSync(f, "utf8").trim() : undefined;
+}
+
+export function registerCloudTools(server: McpServer, fleet: FleetManager): void {
+  // ---------------------------------------------------------------- slicing & preview
+  server.tool(
+    "slice_for_print",
+    "Slice STL/3MF/STEP models with the Bambu Studio command line using saved presets (machine.json, process.json, filament.json in ~/.bambu-mcp/presets). All parts are arranged on one plate. Returns the sliced .3mf, print time, filament grams and a toolpath preview image.",
+    {
+      files: z.array(z.string()).min(1).describe("Absolute paths of models (repeat a path for copies)"),
+      name: z.string().optional().describe("Output name, e.g. bracket.3mf (default: first file's name)"),
+      out_dir: z.string().optional().describe("Output folder (default ~/.bambu-mcp/work/<name>)"),
+      brim_width_mm: z.number().min(0).max(20).optional().describe("Outer brim width in mm, 0 = none (default: preset)"),
+      overrides: z.record(z.string()).optional().describe("Extra process settings to override, e.g. {\"sparse_infill_density\":\"25%\",\"wall_loops\":\"4\"}"),
+    },
+    async ({ files, name, out_dir, brim_width_mm, overrides }) => {
+      for (const f of ["machine.json", "process.json", "filament.json"]) {
+        if (!fs.existsSync(path.join(PRESET_DIR, f))) return text(`Missing preset ${path.join(PRESET_DIR, f)}. See README: Presets.`);
+      }
+      const base = (name || path.basename(files[0])).replace(/\.(stl|3mf|step|stp|obj)$/i, "");
+      const dir = out_dir || path.join(WORK_DIR, base);
+      fs.mkdirSync(dir, { recursive: true });
+      let proc = path.join(PRESET_DIR, "process.json");
+      if ((brim_width_mm !== undefined) || overrides) {
+        const p = JSON.parse(fs.readFileSync(proc, "utf8"));
+        if (brim_width_mm !== undefined) {
+          p.brim_type = brim_width_mm > 0 ? "outer_only" : "no_brim";
+          p.brim_width = String(brim_width_mm);
+        }
+        Object.assign(p, overrides || {});
+        proc = path.join(dir, "process.json");
+        fs.writeFileSync(proc, JSON.stringify(p, null, 1));
+      }
+      const out3mf = `${base}.3mf`;
+      try { fs.unlinkSync(path.join(dir, "result.json")); } catch {}
+      const r = await run("flatpak", [
+        "run", "--command=bambu-studio", `--filesystem=${os.homedir()}`, "com.bambulab.BambuStudio",
+        "--load-settings", `${path.join(PRESET_DIR, "machine.json")};${proc}`,
+        "--load-filaments", path.join(PRESET_DIR, "filament.json"),
+        "--arrange", "1", "--orient", "0", "--slice", "0",
+        "--export-3mf", out3mf, "--outputdir", dir, ...files,
+      ], 20 * 60 * 1000);
+      let summary: string;
+      try {
+        const res = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8"));
+        const plates = (res.sliced_plates || []).map((pl: any) =>
+          `plate ${pl.id}: ${Math.round(pl.main_predication / 60)} min, ${(pl.filaments?.[0]?.total_used_g ?? 0).toFixed(1)} g`);
+        summary = `${res.error_string}\n${plates.join("\n")}`;
+        if (res.return_code !== 0) return text(`Slicing failed: ${res.error_string}`);
+      } catch {
+        return text(`Slicing failed (exit ${r.code}).\n${(r.err || r.out).slice(-1500)}`);
+      }
+      const file = path.join(dir, out3mf);
+      const png = path.join(dir, `${base}_preview.png`);
+      const pr = await run("python3", [path.join(ROOT, "scripts", "render_plate.py"), file, png], 120000);
+      const content: Content[] = [{ type: "text", text: `Sliced: ${file}\n${summary}` }];
+      if (pr.code === 0 && fs.existsSync(png)) content.push(imageFile(png));
+      return { content };
+    },
+  );
+
+  server.tool(
+    "preview_plate",
+    "Render the toolpaths of a sliced .3mf plate as an image (isometric or top view, coloured by height) so the plate layout, orientation and brim can be checked before printing.",
+    {
+      file: z.string().describe("Absolute path of a sliced .3mf"),
+      plate: z.number().int().min(1).optional(),
+      view: z.enum(["iso", "top"]).optional(),
+    },
+    async ({ file, plate, view }) => {
+      const png = path.join(os.tmpdir(), `bambu_preview_${Date.now()}.png`);
+      const r = await run("python3", [path.join(ROOT, "scripts", "render_plate.py"), file, png,
+        "--plate", String(plate || 1), "--view", view || "iso"], 120000);
+      if (r.code !== 0) return text(`Preview failed: ${r.out || r.err}`);
+      return { content: [{ type: "text", text: r.out.trim() }, imageFile(png)] as Content[] };
+    },
+  );
+
+  // ---------------------------------------------------------------- printing (cloud mode)
+  server.tool(
+    "print_file",
+    "Send a sliced .3mf from this computer to the printer and start it, the way Bambu Studio's Send button does (Bambu networking plugin: LAN upload with cloud record, cloud fallback). Works with the printer in normal cloud mode. Confirm with the user that the plate is clear first.",
+    {
+      file: z.string().describe("Absolute path of a sliced .3mf (from slice_for_print)"),
+      printer: z.string().optional().describe("Printer ID (omit if only one)"),
+      ams_slot: z.number().int().min(0).max(15).optional().describe("AMS tray index for filament 1: 0 = A1, 1 = A2 ... (default 0)"),
+      plate: z.number().int().min(1).optional(),
+      bed_leveling: z.boolean().optional().describe("Default true"),
+      timelapse: z.boolean().optional().describe("Default false"),
+      name: z.string().optional().describe("Job name in the app/history (default: file name)"),
+    },
+    async ({ file, printer, ams_slot, plate, bed_leveling, timelapse, name }) => {
+      const agent = getCloudAgent();
+      if (!agent) return text("Cloud agent unavailable: build agent/ and install Bambu Studio (Flatpak) signed in. See README.");
+      if (!fs.existsSync(file)) return text(`No such file: ${file}`);
+      const conn = one(fleet, printer);
+      agent.setAccessCode(conn.config.accessCode);
+      const job = name || path.basename(file).replace(/(\.gcode)?\.3mf$/i, "");
+      const r = await agent.call("print", {
+        dev: conn.config.serialNumber, ip: conn.config.host, file, name: job,
+        slot: ams_slot ?? 0, plate: plate ?? 1, level: bed_leveling !== false, timelapse: !!timelapse,
+      }, 15 * 60 * 1000);
+      return text(r.ok
+        ? `Print job '${job}' sent (${r.route}). Use get_status to follow it.`
+        : `Print job failed (result ${r.result ?? "?"}, route ${r.route ?? "?"}): ${r.error || r.log || ""}`);
+    },
+  );
+
+  server.tool(
+    "print_history",
+    "List recent print jobs for a printer from Bambu Cloud (name, status, time, weight) with plate thumbnails.",
+    {
+      printer: z.string().optional(),
+      limit: z.number().int().min(1).max(30).optional().describe("Default 5"),
+      images: z.boolean().optional().describe("Include plate thumbnails (default true)"),
+    },
+    async ({ printer, limit, images }) => {
+      const agent = getCloudAgent();
+      if (!agent) return text("Cloud agent unavailable.");
+      const conn = one(fleet, printer);
+      const r = await agent.call("tasks", { dev: conn.config.serialNumber, limit: limit ?? 5 });
+      if (!r.ok) return text(`Could not read history: ${r.error || r.rc}`);
+      const body = JSON.parse(r.body || "{}");
+      const status: Record<number, string> = { 1: "printing", 2: "finished", 3: "failed", 4: "cancelled" };
+      const content: Content[] = [];
+      const lines = (body.hits || []).map((h: any, i: number) =>
+        `${i + 1}. ${h.title}: ${status[h.status] || "status " + h.status}, ${h.startTime || ""}, ` +
+        `${Math.round((h.costTime || 0) / 60)} min, ${h.weight ?? "?"} g` + (h.mode ? `, ${h.mode}` : ""));
+      content.push({ type: "text", text: `${body.total ?? lines.length} jobs in history. Latest:\n${lines.join("\n")}` });
+      if (images !== false) {
+        for (const h of (body.hits || []).slice(0, 4)) {
+          const img = h.cover ? await imageUrl(h.cover) : null;
+          if (img) content.push(img);
+        }
+      }
+      return { content };
+    },
+  );
+
+  // ---------------------------------------------------------------- camera
+  server.tool(
+    "camera_snapshot",
+    "Take a still from the printer's chamber camera. Uses the live RTSPS stream if 'LAN Only Liveview' happens to be on; otherwise reads the camera recording the printer writes to its SD card while printing (X1 series, no setting change needed, a few seconds behind live). When the printer is idle it returns the last recorded frame and says how old it is.",
+    { printer: z.string().optional() },
+    async ({ printer }) => {
+      const conn = one(fleet, printer);
+      const out = path.join(os.tmpdir(), `bambu_cam_${Date.now()}.jpg`);
+      const name = conn.config.name || conn.config.id;
+      // 1. live RTSPS (only answers when LAN Only Liveview is enabled)
+      const url = `rtsps://bblp:${conn.config.accessCode}@${conn.config.host}:322/streaming/live/1`;
+      const live = await run("ffmpeg", ["-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "4000000", "-y", "-i", url,
+        "-frames:v", "1", "-q:v", "3", out], 20000);
+      if (live.code === 0 && fs.existsSync(out)) {
+        return { content: [{ type: "text", text: `Live frame from ${name}.` }, imageFile(out)] as Content[] };
+      }
+      // 2. the SD-card camera recording (works in cloud mode with default settings)
+      const r = await new Promise<{ code: number; out: string; err: string }>((resolve) => {
+        execFile("python3", [path.join(ROOT, "scripts", "camera_frame.py"), conn.config.host, out],
+          { timeout: 90000, env: { ...process.env, BAMBU_ACCESS_CODE: conn.config.accessCode } },
+          (e, so, se) => resolve({ code: e ? 1 : 0, out: so || "", err: se || "" }));
+      });
+      let info: any = {};
+      try { info = JSON.parse(r.out.trim().split("\n").pop() || "{}"); } catch {}
+      if (!info.ok || !fs.existsSync(out)) {
+        return text(`No camera image: ${info.error || r.err.slice(-300)}`);
+      }
+      const age = info.recording_age_s;
+      const when = info.live ? "current recording (a few seconds behind live)"
+        : `last recording, ${age > 3600 ? Math.round(age / 3600) + " h" : Math.round(age / 60) + " min"} old: the printer only records while printing`;
+      return { content: [{ type: "text", text: `Frame from ${name}, ${when}.` }, imageFile(out)] as Content[] };
+    },
+  );
+
+  // ---------------------------------------------------------------- printability
+  server.tool(
+    "analyze_model",
+    "Printability check for an STL or 3MF: size, bed contact area, overhang area by angle band (flat ceilings/bridges, 15-30 deg, 30-threshold deg) and where they are, with a two-view render (from above and from below) that colours the overhangs. Optionally scores the six axis-aligned orientations to find the one needing least support. For a sliced 3MF it also reports support, bridge and overhang toolpath lengths.",
+    {
+      file: z.string().describe("Absolute path of an STL, 3MF project or sliced 3MF"),
+      threshold_deg: z.number().min(5).max(85).optional().describe("Faces flatter than this (from horizontal) count as overhangs. Default 45"),
+      orientations: z.boolean().optional().describe("Also compare the 6 axis-aligned orientations (default true)"),
+    },
+    async ({ file, threshold_deg, orientations }) => {
+      const png = path.join(os.tmpdir(), `bambu_analyze_${Date.now()}.png`);
+      const args = [path.join(ROOT, "scripts", "analyze_model.py"), file, png, "--threshold", String(threshold_deg ?? 45)];
+      if (orientations !== false) args.push("--orientations");
+      if (file.toLowerCase().endsWith(".3mf")) {
+        const z = await run("unzip", ["-l", file], 10000);
+        if (z.out.includes("Metadata/plate_1.gcode")) args.push("--sliced");
+      }
+      const r = await run("python3", args, 300000);
+      if (r.code !== 0) return text(`Analysis failed: ${(r.out || r.err).slice(-500)}`);
+      const rep = JSON.parse(r.out.trim().split("\n").pop() || "{}");
+      delete rep.image;
+      const content: Content[] = [{ type: "text", text: JSON.stringify(rep, null, 1) }];
+      if (fs.existsSync(png)) content.push(imageFile(png));
+      return { content };
+    },
+  );
+
+  // ---------------------------------------------------------------- MakerWorld
+  server.tool(
+    "makerworld_search",
+    "Search MakerWorld models. Returns titles, ids, creators, likes/downloads/prints and cover images.",
+    {
+      query: z.string(),
+      limit: z.number().int().min(1).max(20).optional().describe("Default 6"),
+      images: z.boolean().optional().describe("Include cover images (default true)"),
+    },
+    async ({ query, limit, images }) => {
+      const r = await curlJson(`${MW}/search-service/select/design2?keyword=${encodeURIComponent(query)}&limit=${limit ?? 6}&offset=0`);
+      if (r.status !== 200) return text(`MakerWorld search failed: HTTP ${r.status}`);
+      const body: any = r.json;
+      const hits = body.hits || [];
+      const content: Content[] = [{
+        type: "text",
+        text: `${body.total} results for "${query}":\n` + hits.map((h: any, i: number) =>
+          `${i + 1}. ${h.titleTranslated || h.title} (id ${h.id}) by ${h.designCreator?.name}: ` +
+          `${h.likeCount} likes, ${h.downloadCount} downloads, ${h.printCount} prints\n   https://makerworld.com/en/models/${h.id}`).join("\n"),
+      }];
+      if (images !== false) for (const h of hits) { const img = h.cover ? await imageUrl(h.cover) : null; if (img) content.push(img); }
+      return { content };
+    },
+  );
+
+  server.tool(
+    "makerworld_model",
+    "Show a MakerWorld model: description, license, tags and its print profiles (instances) with plate count, time and printers, plus pictures.",
+    { id: z.number().int().describe("Design id from makerworld_search or a makerworld.com/models/<id> link"), images: z.boolean().optional() },
+    async ({ id, images }) => {
+      const r = await curlJson(`${MW}/design-service/design/${id}`);
+      if (r.status !== 200) return text(`MakerWorld model ${id}: HTTP ${r.status}`);
+      const d: any = r.json;
+      const strip = (s: string) => (s || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      const inst = (d.instances || []).map((x: any) =>
+        `- profile ${x.id}: ${x.title}` + (x.extention?.modelInfo?.plates ? `, ${x.extention.modelInfo.plates.length} plates` : "") +
+        (x.prediction ? `, ~${Math.round(x.prediction / 3600 * 10) / 10} h` : "") + (x.weight ? `, ${x.weight} g` : "") +
+        (x.isDefault || x.id === d.defaultInstanceId ? " (default)" : ""));
+      const content: Content[] = [{
+        type: "text",
+        text: `${d.titleTranslated || d.title} (id ${d.id}) by ${d.designCreator?.name}\n` +
+          `License: ${d.license}. ${d.likeCount} likes, ${d.downloadCount} downloads, ${d.printCount} prints.\n` +
+          `Tags: ${(d.tagsTranslated || d.tags || []).join(", ")}\n\n${strip(d.summaryTranslated || d.summary).slice(0, 1500)}\n\n` +
+          `Print profiles:\n${inst.join("\n")}\n\nhttps://makerworld.com/en/models/${d.id}`,
+      }];
+      if (images !== false) {
+        const pics = [d.coverUrl, ...((d.designExtension?.design_pictures || []).map((p: any) => p.url))].filter(Boolean).slice(0, 4);
+        for (const u of pics) { const img = await imageUrl(u); if (img) content.push(img); }
+      }
+      return { content };
+    },
+  );
+
+  server.tool(
+    "makerworld_download",
+    "Download a MakerWorld print profile (instance) as a .3mf project to this computer, ready for slice_for_print or print_file. Needs a MakerWorld/Bambu account token (see README: MakerWorld login).",
+    {
+      instance_id: z.number().int().describe("Print profile id from makerworld_model"),
+      out_dir: z.string().optional().describe("Default ~/.bambu-mcp/work/makerworld"),
+    },
+    async ({ instance_id, out_dir }) => {
+      const token = makerworldToken();
+      if (!token) return text("No MakerWorld token. Run `npm run login` once (see README: MakerWorld login).");
+      const r = await curlJson(`${MW}/design-service/instance/${instance_id}/f3mf?type=download`,
+        { Authorization: `Bearer ${token}` });
+      const j: any = r.json;
+      if (r.status !== 200 || !j.url) return text(`MakerWorld refused the download: HTTP ${r.status} ${j.error || j.message || ""}`);
+      const dir = out_dir || path.join(WORK_DIR, "makerworld");
+      fs.mkdirSync(dir, { recursive: true });
+      const fname = (j.name || `makerworld_${instance_id}.3mf`).replace(/[\/\\]/g, "_");
+      const f = await curl(j.url, {}, 500_000_000);
+      if (f.status !== 200) return text(`Download failed: HTTP ${f.status}`);
+      const out = path.join(dir, fname.endsWith(".3mf") ? fname : `${fname}.3mf`);
+      fs.writeFileSync(out, f.body);
+      return text(`Downloaded ${out} (${Math.round(fs.statSync(out).size / 1024)} KB).`);
+    },
+  );
+}
