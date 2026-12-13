@@ -94,6 +94,16 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager): void
       for (const f of ["machine.json", "process.json", "filament.json"]) {
         if (!fs.existsSync(path.join(PRESET_DIR, f))) return text(`Missing preset ${path.join(PRESET_DIR, f)}. See README: Presets.`);
       }
+      try {
+        const m = JSON.parse(fs.readFileSync(path.join(PRESET_DIR, "machine.json"), "utf8"));
+        const g = String(m.machine_start_gcode || "");
+        if (String(m.printer_model || "").startsWith("Bambu Lab") && !g.includes(";===== machine:")) {
+          return text("machine.json has no Bambu start G-code (exported by an older export-presets.py). Without it the " +
+            "printer never loads filament and can fail Z homing. Re-run scripts/export-presets.py and slice again.");
+        }
+      } catch {
+        return text(`Could not read ${path.join(PRESET_DIR, "machine.json")}. Re-run scripts/export-presets.py.`);
+      }
       const base = (name || path.basename(files[0])).replace(/\.(stl|3mf|step|stp|obj)$/i, "");
       const dir = out_dir || path.join(WORK_DIR, base);
       fs.mkdirSync(dir, { recursive: true });
@@ -178,8 +188,8 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager): void
         slot: ams_slot ?? 0, plate: plate ?? 1, level: bed_leveling !== false, timelapse: !!timelapse,
       }, 15 * 60 * 1000);
       return text(r.ok
-        ? `Print job '${job}' sent (${r.route}). Use get_status to follow it.`
-        : `Print job failed (result ${r.result ?? "?"}, route ${r.route ?? "?"}): ${r.error || r.log || ""}`);
+        ? `Print job '${job}' sent (${r.route}; ${r.tried ?? ""}). Use get_status to follow it.`
+        : `Print job failed (result ${r.result ?? "?"}, route ${r.route ?? "?"}, tried ${r.tried ?? "?"}): ${r.error || r.log || ""}`);
     },
   );
 

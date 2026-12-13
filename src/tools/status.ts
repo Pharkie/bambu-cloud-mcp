@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { FleetManager } from "../fleet-manager.js";
 import type { PrinterStatus } from "../types.js";
+import { describeAlerts } from "../hms.js";
 
 function formatGcodeState(state: string): string {
   const states: Record<string, string> = {
@@ -47,6 +48,7 @@ function formatPrintStage(stage: number | string): string {
 function formatStatusMarkdown(
   name: string,
   status: PrinterStatus,
+  alerts: string[] = [],
 ): string {
   if (!status || Object.keys(status).length === 0) {
     return `## ${name}\nNo status data available. Printer may be offline or not yet reporting.`;
@@ -56,6 +58,10 @@ function formatStatusMarkdown(
 
   const gcodeState = status.gcode_state || "UNKNOWN";
   lines.push(`**Status:** ${formatGcodeState(gcodeState)}`);
+  if (alerts.length) {
+    lines.push("**Printer alerts:**");
+    for (const a of alerts) lines.push(`- ${a}`);
+  }
 
   if (gcodeState === "RUNNING" || gcodeState === "PAUSE") {
     const percent = status.mc_percent ?? 0;
@@ -146,7 +152,7 @@ export function registerStatusTools(
 ): void {
   server.tool(
     "get_status",
-    "Get current status of a printer (or all printers). Shows print progress, temperatures, speed, AMS, lights, etc.",
+    "Get current status of a printer (or all printers): progress, stage, temperatures, speed, AMS, lights, and any printer alerts (HMS codes and print errors) in Bambu's own wording, e.g. a dirty Micro Lidar lens or a failed Z homing.",
     {
       printer: z
         .string()
@@ -177,12 +183,15 @@ export function registerStatusTools(
               printers.length > 1
                 ? `${conn.config.name || conn.config.id}: `
                 : "";
-            return `${label}${JSON.stringify(status, null, 2)}`;
+            const alerts = await describeAlerts(status).catch(() => []);
+            return `${label}${JSON.stringify(alerts.length ? { ...status, alerts } : status, null, 2)}`;
           }
 
+          const alerts = await describeAlerts(status).catch(() => []);
           return formatStatusMarkdown(
             conn.config.name || conn.config.id,
             status,
+            alerts,
           );
         }),
       );

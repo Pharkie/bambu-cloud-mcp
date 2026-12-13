@@ -65,12 +65,24 @@ export class CloudAgent {
       `--filesystem=${os.homedir()}`,
       `--env=BAMBU_SLICER_UUID=${slicerUuid()}`,
       ...(this.accessCode ? [`--env=BAMBU_ACCESS_CODE=${this.accessCode}`] : []),
+      ...(process.env.BAMBU_AGENT_LOG ? ["--env=BAMBU_AGENT_DEBUG=1"] : []),
       "com.bambulab.BambuStudio",
     ];
+    this.buf = "";
     this.proc = spawn("flatpak", args, { stdio: ["pipe", "pipe", "pipe"] });
+    const proc = this.proc;
+    let stderrTail = "";
+    const logFile = process.env.BAMBU_AGENT_LOG;
+    proc.stderr.on("data", (d: Buffer) => {
+      stderrTail = (stderrTail + d.toString()).slice(-2000);
+      if (logFile) fs.appendFileSync(logFile, d);
+    });
+    proc.on("error", (e) => { stderrTail += `\nspawn failed: ${e.message}`; });
     this.ready = new Promise((resolve, reject) => {
+      let started = false;
+      let lastError = "";
       const timer = setTimeout(() => reject(new Error("bambu_agent did not start within 60 s")), 60000);
-      this.proc!.stdout.on("data", (d: Buffer) => {
+      proc.stdout.on("data", (d: Buffer) => {
         this.buf += d.toString();
         let nl;
         while ((nl = this.buf.indexOf("\n")) >= 0) {
@@ -79,7 +91,9 @@ export class CloudAgent {
           if (!line.startsWith("{")) continue;
           let msg: any;
           try { msg = JSON.parse(line); } catch { continue; }
+          if (msg.id === undefined && msg.ok === false && msg.error) lastError = String(msg.error);
           if (msg.ready !== undefined) {
+            started = true;
             clearTimeout(timer);
             if (!msg.logged_in) reject(new Error("Bambu Studio is not logged in on this computer. Open Bambu Studio and sign in once."));
             else resolve(msg);
@@ -89,12 +103,17 @@ export class CloudAgent {
           }
         }
       });
-      this.proc!.on("exit", () => {
+      proc.on("exit", (code) => {
         clearTimeout(timer);
-        for (const cb of this.pending.values()) cb({ id: -1, ok: false, error: "bambu_agent exited" });
+        const why = lastError || stderrTail.trim().split("\n").slice(-3).join(" | ") || `exit code ${code}`;
+        // an agent that dies during start-up (missing plugin symbol, flatpak error) must not leave callers waiting
+        if (!started) reject(new Error(`bambu_agent exited during start-up: ${why}`));
+        for (const cb of this.pending.values()) cb({ id: -1, ok: false, error: `bambu_agent exited: ${why}` });
         this.pending.clear();
-        this.ready = undefined;
-        this.proc = undefined;
+        if (this.proc === proc) {
+          this.ready = undefined;
+          this.proc = undefined;
+        }
       });
     });
     this.ready.catch(() => this.stop());
@@ -116,7 +135,13 @@ export class CloudAgent {
         resolve({ id, ok: false, error: `bambu_agent '${cmd}' timed out` });
       }, timeoutMs);
       this.pending.set(id, (r) => { clearTimeout(timer); resolve(r); });
-      this.proc!.stdin.write(JSON.stringify({ id, cmd, ...params }) + "\n");
+      if (!this.proc) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        resolve({ id, ok: false, error: "bambu_agent is not running" });
+        return;
+      }
+      this.proc.stdin.write(JSON.stringify({ id, cmd, ...params }) + "\n");
     });
   }
 }

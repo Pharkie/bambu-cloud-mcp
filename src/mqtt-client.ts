@@ -171,7 +171,13 @@ export class BambuMQTTClient {
       agent.setAccessCode(this.config.password);
       const [t, c] = command.split(".");
       const message = { [t]: { sequence_id: this.nextSeqId(), command: c, ...params } };
-      const r = await agent.call("send", { dev: this.config.deviceId, json: JSON.stringify(message) }, 20000);
+      const r = await agent.call("send", { dev: this.config.deviceId, json: JSON.stringify(message) }, 90000);
+      if (!r.ok && r.send_rc === -2 && t === "print") {
+        // Bambu's plugin will not relay print-control commands for apps other than Bambu's own, and
+        // the printer rejects them over LAN while in cloud mode (command verification).
+        throw new Error(`'${command}' is blocked for third-party apps while the printer is in cloud mode ` +
+          "(Bambu's command verification). Use the printer screen, Bambu Handy or Bambu Studio for this.");
+      }
       if (!r.ok) throw new Error(`Cloud command '${command}' failed: ${r.error || "send_rc " + r.send_rc}`);
       const data = r.reply?.[t];
       if (data && data.result && data.result !== "success") {
@@ -259,16 +265,45 @@ export class BambuMQTTClient {
 
   // === Print Control ===
 
+  /**
+   * Send a print-control command and confirm the printer actually changed state. A cloud send can
+   * be accepted by Bambu's servers and still be refused by the printer's command verification
+   * (HMS 0500_0500_0001_0007), so "sent" alone is not success.
+   */
+  private async controlAndConfirm(command: string, ok: (state: string) => boolean, label: string): Promise<any> {
+    const before = (this.getCachedStatus() as any)?.gcode_state;
+    const sent = await this.sendCommand(command, { param: "" });  // Bambu Studio always sends param ""
+    const deadline = Date.now() + 25000;
+    let state = before;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 3000));
+      try {
+        const st: any = await this.requestStatus();
+        state = st?.gcode_state;
+        if (state && ok(state)) return { ...sent, confirmed: true, gcode_state: state };
+        const hms: any[] = Array.isArray(st?.hms) ? st.hms : [];
+        if (hms.some((h) => Number(h.attr) === 0x05000500 && Number(h.code) === 0x00010007)) {
+          throw new Error(`The printer refused '${label}' (MQTT command verification failed, HMS 0500_0500_0001_0007). ` +
+            "Use the printer screen or Bambu Handy for this one.");
+        }
+      } catch (e: any) {
+        if (String(e?.message || "").startsWith("The printer refused")) throw e;
+      }
+    }
+    throw new Error(`'${label}' was sent but the printer did not confirm it (state still ${state ?? "unknown"}). ` +
+      "Check the printer screen or Bambu Handy.");
+  }
+
   async stopPrint(): Promise<any> {
-    return this.sendCommand("print.stop");
+    return this.controlAndConfirm("print.stop", (s) => ["FINISH", "FAILED", "IDLE"].includes(s), "stop");
   }
 
   async pausePrint(): Promise<any> {
-    return this.sendCommand("print.pause");
+    return this.controlAndConfirm("print.pause", (s) => s === "PAUSE", "pause");
   }
 
   async resumePrint(): Promise<any> {
-    return this.sendCommand("print.resume");
+    return this.controlAndConfirm("print.resume", (s) => s === "RUNNING", "resume");
   }
 
   async setPrintSpeed(speed: number): Promise<any> {

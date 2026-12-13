@@ -4,3 +4,4 @@ dist/
 *.tsbuildinfo
 .mcp.json
 agent/bambu_agent
+__pycache__/

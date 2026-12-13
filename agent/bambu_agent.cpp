@@ -1,3 +1,4 @@
+#include <set>
 // bambu_agent: long-running bridge to Bambu Lab's own networking plugins, used by the Bambu MCP.
 // Loads libbambu_networking.so (cloud login, MQTT, print jobs, task history) the way Bambu Studio does
 // (BambuStudio v02.08.02.61: GUI_App::on_init_network, DeviceManager::publish_json, PrintJob::process).
@@ -40,6 +41,9 @@ template <class T> T sym(void *l, const char *n) {
     return reinterpret_cast<T>(p);
 }
 #define NET(T, n) sym<T>(net, "bambu_network_" n)
+// optional calls: Bambu Studio makes them, but a plugin build without them should still work
+template <class T> T sym_opt(void *l, const char *n) { return reinterpret_cast<T>(dlsym(l, n)); }
+#define NET_OPT(T, n) sym_opt<T>(net, "bambu_network_" n)
 
 
 static std::string esc(const std::string &s) {
@@ -103,6 +107,8 @@ static void reply(long id, bool ok, const std::string &body_json_in) {
 }
 
 static std::vector<std::string> subscribed;
+static std::set<std::string> connected_devs, cert_ready;
+static std::map<std::string, std::string> plugin_notice;
 static void ensure_subscribed(const std::string &dev) {
     for (auto &d : subscribed) if (d == dev) return;
     subscribed.push_back(dev);
@@ -110,7 +116,47 @@ static void ensure_subscribed(const std::string &dev) {
     std::this_thread::sleep_for(milliseconds(800));
 }
 static int send_cloud(const std::string &dev, const std::string &json) {
-    return NET(int (*)(void *, std::string, std::string, int, int), "send_message")(agent, dev, json, 0, 0);
+    // -2 (CONNECT_FAILED) happens while the plugin re-establishes the printer channel; retry briefly
+    int rc = -2;
+    for (int i = 0; i < 3; i++) {
+        rc = NET(int (*)(void *, std::string, std::string, int, int), "send_message")(agent, dev, json, 1, 0);
+        if (getenv("BAMBU_AGENT_DEBUG")) fprintf(stderr, "send rc %d: %.80s\n", rc, json.c_str());
+        if (rc != -2) break;
+        std::this_thread::sleep_for(seconds(3));
+    }
+    return rc;
+}
+
+static std::set<std::string> primed;
+// Get the plugin into the state Bambu Studio's device page reaches before Send/Stop are usable:
+// subscribed, printer connected, device certificate installed, and one full status report received
+// over the cloud channel (the plugin reads the printer's file-encryption flag from it; without it
+// print jobs fail with -3140 ENC_FLAG_NOT_READY and control commands may be refused).
+static void prime(const std::string &dev) {
+    ensure_subscribed(dev);
+    {
+        std::lock_guard<std::mutex> g(mu);
+        if (primed.count(dev)) return;
+    }
+    if (auto f = NET_OPT(int (*)(void *, std::string), "set_user_selected_machine")) f(agent, dev);
+    {
+        std::unique_lock<std::mutex> lk(mu);
+        cv.wait_for(lk, seconds(10), [&] { return connected_devs.count(dev) > 0; });
+    }
+    if (auto f = NET_OPT(void (*)(void *, std::string, bool), "install_device_cert")) f(agent, dev, false);
+    bool got = false;
+    for (int attempt = 0; attempt < 3 && !got; attempt++) {
+        int before;
+        { std::lock_guard<std::mutex> g(mu); before = msg_count[dev]; last_print[dev].clear(); }
+        send_cloud(dev, "{\"pushing\":{\"sequence_id\":\"1\",\"command\":\"pushall\",\"version\":1,\"push_target\":1}}");
+        std::unique_lock<std::mutex> lk(mu);
+        got = cv.wait_for(lk, seconds(12), [&] { return !last_print[dev].empty() && msg_count[dev] > before; });
+    }
+    send_cloud(dev, "{\"info\":{\"sequence_id\":\"2\",\"command\":\"get_version\"}}");
+    std::this_thread::sleep_for(seconds(3));
+    if (getenv("BAMBU_AGENT_DEBUG")) fprintf(stderr, "primed %s: full status %s\n", dev.c_str(), got ? "yes" : "no");
+    std::lock_guard<std::mutex> g(mu);
+    if (got) primed.insert(dev);
 }
 
 int main() {
@@ -132,10 +178,32 @@ int main() {
         {"X-BBL-Device-ID", uuid}, {"X-BBL-Language", "en"}});
     std::atomic<int> server{-1};
     NET(int (*)(void *, OnServerConnectedFn), "set_on_server_connected_fn")(agent, [&](int rc, int) { server = rc; });
+    // Bambu Studio installs the device certificate as soon as a printer's cloud channel connects; without it
+    // the plugin cannot read the printer's file-encryption flag and print jobs fail with -3140
+    if (auto on_conn = NET_OPT(int (*)(void *, OnPrinterConnectedFn), "set_on_printer_connected_fn"))
+    on_conn(agent, [](std::string dev) {
+        std::thread([dev] {
+            if (auto f = NET_OPT(void (*)(void *, std::string, bool), "install_device_cert")) f(agent, dev, false);
+            std::lock_guard<std::mutex> g(mu);
+            connected_devs.insert(dev);
+            cv.notify_all();
+        }).detach();
+    });
     NET(int (*)(void *, OnMessageFn), "set_on_message_fn")(agent, [](std::string dev, std::string msg) {
         std::lock_guard<std::mutex> g(mu);
+        if (!msg.empty() && msg[0] != '{') {
+            // plugin notices (Bambu Studio's process_network_msg): device_cert_installed, wait_info, cert_expired...
+            fprintf(stderr, "plugin notice for %s: %s\n", dev.c_str(), msg.c_str());
+            if (msg == "device_cert_installed") cert_ready.insert(dev);
+            if (msg == "device_cert_uninstalled") cert_ready.erase(dev);
+            plugin_notice[dev] = msg;
+            cv.notify_all();
+            return;
+        }
         last_msg[dev] = msg;
         msg_count[dev]++;
+        if (getenv("BAMBU_AGENT_DEBUG") && msg.find("push_status") == std::string::npos)
+            fprintf(stderr, "msg %s: %.600s\n", dev.c_str(), msg.c_str());
         if (msg.find("\"print\"") != std::string::npos) {
             // keep the most complete push_status (pushall replies are full, periodic ones are deltas)
             if (msg.find("push_status") != std::string::npos &&
@@ -157,6 +225,13 @@ int main() {
         NET(int (*)(void *), "connect_server")(agent);
         for (int i = 0; i < 40 && server.load() < 0; i++) std::this_thread::sleep_for(milliseconds(500));
     }
+    // the rest of Bambu Studio's start-up: certificate check, bound-printer list, SSDP discovery
+    {
+        unsigned int hc = 0; std::string body;
+        if (auto f = NET_OPT(int (*)(void *, unsigned int *, std::string *), "get_user_print_info")) f(agent, &hc, &body);
+    }
+    if (auto f = NET_OPT(int (*)(void *, OnMsgArrivedFn), "set_on_ssdp_msg_fn")) f(agent, [](std::string) {});
+    if (auto f = NET_OPT(bool (*)(void *, bool, bool), "start_discovery")) f(agent, true, false);
     printf("{\"ready\":true,\"plugin\":\"%s\",\"logged_in\":%s,\"server_rc\":%d}\n", version.c_str(), logged ? "true" : "false", server.load());
     fflush(stdout);
 
@@ -181,7 +256,7 @@ int main() {
             if (m.empty()) reply(id, false, "\"error\":\"no status from printer over cloud\",\"send_rc\":" + std::to_string(rc));
             else reply(id, true, "\"message\":" + m);
         } else if (cmd == "send") {
-            ensure_subscribed(dev);
+            prime(dev);
             std::string js = jstr(line, "json");
             int before;
             { std::lock_guard<std::mutex> g(mu); before = msg_count[dev]; }
@@ -213,6 +288,10 @@ int main() {
             int rc = NET(int (*)(void *, TaskQueryParams, std::string *), "get_user_tasks")(agent, q, &body);
             reply(id, rc == 0, "\"rc\":" + std::to_string(rc) + ",\"body\":\"" + esc(body) + "\"");
         } else if (cmd == "print") {
+            // as Bambu Studio does when a printer connects: fetch the device certificate so the plugin can
+            // parse the printer's file-encryption flag (otherwise start_print returns -3140, ENC_FLAG_NOT_READY)
+            prime(dev);
+            std::this_thread::sleep_for(seconds(10));  // let the plugin finish parsing the report
             PrintParams p{};
             int slot = (int)jnum(line, "slot", 0);
             std::string file = jstr(line, "file"), name = jstr(line, "name", "job");
@@ -230,18 +309,40 @@ int main() {
             p.task_timelapse_use_internal = false; p.extruder_cali_manual_mode = -1;
             p.task_ext_change_assist = false; p.try_emmc_print = false;
             std::string log;
-            auto upd = [&](int st, int code, std::string msg) { log += "status " + std::to_string(st) + "/" + std::to_string(code) + " " + msg + "; "; };
+            int last_st = -999;
+            auto upd = [&](int st, int code, std::string msg) {
+                if (st != last_st || code < 0) log += "status " + std::to_string(st) + "/" + std::to_string(code) + " " + msg + "; ";
+                last_st = st; };
             auto cancel = []() { return false; };
             auto wait = [&](int st, std::string info) { log += "wait " + std::to_string(st) + "; "; return true; };
+            // same order as Bambu Studio's PrintJob: LAN upload with cloud record, then cloud, then LAN direct
+            typedef int (*StartFn)(void *, PrintParams, OnUpdateStatusFn, WasCancelledFn, OnWaitFn);
             int r = -1;
-            std::string route = "local_with_record";
-            if (!p.password.empty() && !p.dev_ip.empty())
-                r = NET(int (*)(void *, PrintParams, OnUpdateStatusFn, WasCancelledFn, OnWaitFn), "start_local_print_with_record")(agent, p, upd, cancel, wait);
-            if (r < 0) {
-                route = "cloud";
-                r = NET(int (*)(void *, PrintParams, OnUpdateStatusFn, WasCancelledFn, OnWaitFn), "start_print")(agent, p, upd, cancel, wait);
+            std::string route, tried;
+            bool lan = !p.password.empty() && !p.dev_ip.empty();
+            if (lan) {
+                route = "local_with_record"; log += "[local_with_record] ";
+                // -3140 (ENC_FLAG_NOT_READY) means the plugin is still fetching printer details after
+                // connecting; Bambu Studio asks the user to retry, here we wait and retry for up to ~90 s
+                for (int attempt = 0; attempt < 6; attempt++) {
+                    r = NET(StartFn, "start_local_print_with_record")(agent, p, upd, cancel, wait);
+                    tried += "local_with_record=" + std::to_string(r) + " ";
+                    if (r != BAMBU_NETOWRK_ERR_PRINT_SP_ENC_FLAG_NOT_READY) break;
+                    std::this_thread::sleep_for(seconds(15));
+                }
             }
-            reply(id, r == 0, "\"result\":" + std::to_string(r) + ",\"route\":\"" + route + "\",\"log\":\"" + esc(log) + "\"");
+            if (r != 0 && !jbool(line, "lan_only", false)) {
+                route = "cloud"; log += "[cloud] ";
+                r = NET(StartFn, "start_print")(agent, p, upd, cancel, wait);
+                tried += "cloud=" + std::to_string(r) + " ";
+            }
+            if (r != 0 && lan) {
+                route = "lan_direct"; log += "[lan_direct] ";
+                r = NET(StartFn, "start_local_print")(agent, p, upd, cancel, wait);
+                tried += "lan_direct=" + std::to_string(r) + " ";
+            }
+            reply(id, r == 0, "\"result\":" + std::to_string(r) + ",\"route\":\"" + route + "\",\"tried\":\"" + tried +
+                                  "\",\"log\":\"" + esc(log.size() > 3000 ? log.substr(0, 1500) + " ... " + log.substr(log.size() - 1500) : log) + "\"");
         } else if (cmd == "auth") {
             // the login payload Bambu Studio injects into its MakerWorld web view (contains the user token);
             // returned only to the local MCP process so it can call MakerWorld's API as the signed-in user

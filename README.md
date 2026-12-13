@@ -28,16 +28,16 @@ working. No LAN-only mode, no Developer Mode.
 
 <p align="center"><img src="docs/camera.png" width="70%" alt="camera_snapshot from an X1 chamber camera"></p>
 
-`print_file` · `camera_snapshot` · `get_status` · `print_history` · `pause_print` · `stop_print`
+`print_file` · `camera_snapshot` · `get_status` (printer alerts in plain English) · `print_history`
 
 <details>
 <summary><b>All tools</b></summary>
 
 | Area | Tools |
 | --- | --- |
-| Status | `get_status`, `get_version`, `list_printers`, `print_history` |
-| Control | `pause_print`, `resume_print`, `stop_print`, `skip_objects`, `set_speed`, `set_light`, `set_temperature`, `send_gcode` |
-| Printing | `slice_for_print`, `preview_plate`, `print_file`, `start_print` (file on the SD card) |
+| Status | `get_status` (progress, temperatures, AMS, HMS alerts in Bambu's wording), `get_version`, `list_printers`, `print_history` |
+| Control | `set_light`; in LAN mode only: `pause_print`, `resume_print`, `stop_print`, `skip_objects`, `set_speed`, `set_temperature`, `send_gcode` |
+| Printing | `slice_for_print`, `preview_plate`, `print_file`; in LAN mode only: `start_print` (file on the SD card) |
 | Printability | `analyze_model` |
 | Camera | `camera_snapshot`, `set_recording`, `set_timelapse` |
 | AMS | `change_filament`, `unload_filament`, `set_nozzle` |
@@ -80,16 +80,29 @@ For MakerWorld downloads, run `npm run login` once.
 
 > Find a cable organiser on MakerWorld, check it for overhangs, slice it in PLA and show me the plate.
 
-> Is anything printing? Send me a camera shot.
+> Is anything printing? Any alerts? Send me a camera shot.
 
-> Pause the printer.
+> Slice this STL in black ABS with a 5 mm brim and print it from AMS slot 1.
 
 ## Status
 
-Tested on an X1 (firmware 01.11) with Bambu Studio 2.08.02. Working: status, cloud commands,
-print history, files, slicing, previews, overhang check, camera frames, MakerWorld search.
-Not yet confirmed: `print_file` end to end, pause/stop on a live print, MakerWorld download.
-Linux only for now.
+Tested on an X1 (firmware 01.11) with Bambu Studio 2.08.02, printer in cloud mode.
+
+- Working: `print_file` end to end (upload, start, AMS slot), status and alerts, print history,
+  SD card files, slicing, previews, overhang check, camera frames during a print, chamber light,
+  MakerWorld search.
+- Not yet confirmed: MakerWorld download.
+- Linux only for now.
+
+## Limits
+
+- **Pause, resume, stop and other print-control commands do not work in cloud mode.** The
+  printer only accepts them from Bambu's own apps (command verification), and the plugin will not
+  relay them for other programs. The tools say so straight away; use the printer screen, Bambu Handy
+  or Bambu Studio. Starting a print is not affected: it goes through Bambu's print-job service.
+- If you exported presets before December 2026, run `scripts/export-presets.py` again. Older
+  versions missed the X1 start G-code, which newer Bambu Studio keeps in a separate template file,
+  so sliced files never loaded filament. `slice_for_print` now refuses such presets.
 
 ## Credits
 

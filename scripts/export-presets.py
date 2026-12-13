@@ -41,14 +41,43 @@ def find(kind, name):
     raise SystemExit(f"{kind} preset not found: {name!r} (try --list)")
 
 
+META = {"name", "inherits", "include", "instantiation", "type", "from", "setting_id"}
+
+
+def as_list(v):
+    if isinstance(v, list):
+        return v
+    if isinstance(v, str) and v.strip().startswith("["):
+        try:
+            return json.loads(v.replace("'", '"'))
+        except Exception:
+            pass
+    return [v] if v else []
+
+
 def flat(kind, name, depth=0):
+    """Resolve a preset the way Bambu Studio does: parent (`inherits`), then the templates it
+    `include`s (newer system presets keep start/end G-code there), then the preset's own keys."""
     if depth > 20:
         raise SystemExit("inheritance loop")
     j = find(kind, name)
     base = flat(kind, j["inherits"], depth + 1) if j.get("inherits") else {}
+    for inc in as_list(j.get("include")):
+        t = flat(kind, inc, depth + 1)
+        base.update({k: v for k, v in t.items() if k not in META})
     base.update(j)
     base.pop("inherits", None)
+    base.pop("include", None)
     return base
+
+
+def check_machine(j):
+    """Bambu machines must get their own start G-code. Without it the CLI silently falls back to a
+    generic one (moves Z before homing, purges at 205 C), which can fail Z homing on the printer."""
+    g = j.get("machine_start_gcode", "")
+    if j.get("printer_model", "").startswith("Bambu Lab") and ";===== machine:" not in g:
+        raise SystemExit(f"machine preset {j.get('name')!r} resolved without Bambu's start G-code; "
+                         "refusing to write it (please report this)")
 
 
 def main():
@@ -79,6 +108,8 @@ def main():
         j["from"] = "system" if key == "machine" else "User"
         if key == "filament":
             j.pop("compatible_printers", None)  # the CLI rejects user filaments otherwise
+        if key == "machine":
+            check_machine(j)
         if key == "process" and a.one_plate:
             j["print_sequence"] = "by layer"
         path = os.path.join(a.out, f"{key}.json")
