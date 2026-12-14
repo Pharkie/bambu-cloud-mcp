@@ -4,7 +4,27 @@
 
 Let an AI assistant run your Bambu Lab printer: find models on MakerWorld, slice, check
 overhangs, print, and watch the camera. Your printer stays in **cloud mode**, so Bambu Handy keeps
-working. No LAN-only mode, no Developer Mode.
+working. No LAN-only mode, no Developer Mode, no extracted keys.
+
+## How it differs
+
+Other Bambu MCP servers talk to the printer directly over the LAN. Since Bambu's January 2025
+firmware that means switching the printer to LAN-only + Developer Mode (losing Handy and cloud
+printing), or signing commands with the private key extracted from Bambu Connect.
+
+| | This server | [griches/bambu-mcp](https://github.com/griches/bambu-mcp) | [schwarztim/bambu-mcp](https://github.com/schwarztim/bambu-mcp) |
+| --- | --- | --- | --- |
+| Printer mode | Normal cloud mode, Handy keeps working | LAN-only + Developer Mode | Developer Mode recommended |
+| How prints are sent | Bambu's own networking plugin, as Bambu Studio does | Local MQTT + FTPS | Local MQTT + FTPS |
+| Bambu Connect private key | Not used, not shipped | Bundled for signing | Used for signing |
+| Find and download MakerWorld models | ✔ | | |
+| Slice with your own Bambu Studio presets | ✔ | | |
+| Plate preview and overhang check images | ✔ | | |
+| Camera stills without LAN Only Liveview | ✔ (X1 SD recording) | | |
+| Printer alerts in plain English | ✔ | | |
+| Pause / stop from the assistant | Not in cloud mode (see Limits) | ✔ | ✔ |
+
+The trade-off is honest: in cloud mode Bambu only accepts pause/stop from its own apps.
 
 ## Find
 
@@ -74,7 +94,10 @@ python3 scripts/export-presets.py --list          # then export your machine/pro
 ```
 
 Then ask the assistant to `add_printer` (IP, access code and serial from the printer screen).
-For MakerWorld downloads, run `npm run login` once.
+For MakerWorld downloads, sign in once with `npm run login`. The password is masked and only sent
+to Bambu Lab's login API; the resulting token is saved readable only by you.
+
+<p align="center"><img src="docs/login.png" width="70%" alt="npm run login: MakerWorld sign-in in the terminal"></p>
 
 ## Try asking
 
@@ -90,8 +113,7 @@ Tested on an X1 (firmware 01.11) with Bambu Studio 2.08.02, printer in cloud mod
 
 - Working: `print_file` end to end (upload, start, AMS slot), status and alerts, print history,
   SD card files, slicing, previews, overhang check, camera frames during a print, chamber light,
-  MakerWorld search.
-- Not yet confirmed: MakerWorld download.
+  MakerWorld search and download.
 - Linux only for now.
 
 ## Limits

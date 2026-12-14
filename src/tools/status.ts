@@ -174,9 +174,11 @@ export function registerStatusTools(
 
       const results = await Promise.allSettled(
         printers.map(async (conn) => {
-          const status = detailed
+          // fall back to a fresh push when nothing has been cached yet (e.g. right after start-up)
+          const cached: any = conn.mqtt.getCachedStatus();
+          const status = detailed || !cached?.gcode_state
             ? await conn.mqtt.requestStatus()
-            : conn.mqtt.getCachedStatus();
+            : cached;
 
           if (format === "json") {
             const label =

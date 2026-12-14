@@ -189,7 +189,7 @@ int main() {
             cv.notify_all();
         }).detach();
     });
-    NET(int (*)(void *, OnMessageFn), "set_on_message_fn")(agent, [](std::string dev, std::string msg) {
+    auto on_msg = [](std::string dev, std::string msg) {
         std::lock_guard<std::mutex> g(mu);
         if (!msg.empty() && msg[0] != '{') {
             // plugin notices (Bambu Studio's process_network_msg): device_cert_installed, wait_info, cert_expired...
@@ -212,7 +212,23 @@ int main() {
         }
         if (msg.find("\"get_version\"") != std::string::npos) last_info[dev] = msg;
         cv.notify_all();
-    });
+    };
+    NET(int (*)(void *, OnMessageFn), "set_on_message_fn")(agent, on_msg);
+    // remaining callbacks Bambu Studio registers at start-up (GUI_App::on_init_network)
+    if (auto f = NET_OPT(int (*)(void *, OnMessageFn), "set_on_user_message_fn"))
+        f(agent, [](std::string user, std::string msg) {
+            if (getenv("BAMBU_AGENT_DEBUG")) fprintf(stderr, "user msg: %.300s\n", msg.c_str());
+        });
+    if (auto f = NET_OPT(int (*)(void *, OnServerErrFn), "set_server_callback"))
+        f(agent, [](std::string url, int status) {
+            if (getenv("BAMBU_AGENT_DEBUG")) fprintf(stderr, "server callback %d %s\n", status, url.c_str());
+        });
+    if (auto f = NET_OPT(int (*)(void *, GetCountryCodeFn), "set_get_country_code_fn"))
+        f(agent, []() { return std::string(getenv("BAMBU_COUNTRY") ? getenv("BAMBU_COUNTRY") : "Others"); });
+    if (auto f = NET_OPT(int (*)(void *, GetSubscribeFailureFn), "set_on_subscribe_failure_fn"))
+        f(agent, [](std::string dev) {
+            if (getenv("BAMBU_AGENT_DEBUG")) fprintf(stderr, "subscribe failure %s\n", dev.c_str());
+        });
     // Studio posts plugin callbacks to its UI thread (CallAfter); we just run them on a helper thread
     NET(int (*)(void *, QueueOnMainFn), "set_queue_on_main_fn")(agent, [](std::function<void()> f) {
         std::thread([f] { f(); }).detach(); });
@@ -232,6 +248,16 @@ int main() {
     }
     if (auto f = NET_OPT(int (*)(void *, OnMsgArrivedFn), "set_on_ssdp_msg_fn")) f(agent, [](std::string) {});
     if (auto f = NET_OPT(bool (*)(void *, bool, bool), "start_discovery")) f(agent, true, false);
+    if (logged) {
+        // GUI_App::check_cert(): Studio's NetworkAgent maps check_cert to the plugin's update_cert.
+        // (print.* control commands are still refused for this program in cloud mode; see README Limits.)
+        if (auto f = NET_OPT(int (*)(void *), "update_cert")) {
+            int rc = f(agent);
+            if (getenv("BAMBU_AGENT_DEBUG")) fprintf(stderr, "update_cert rc %d\n", rc);
+        }
+        // Studio subscribes the user ("app") channel whenever its window is active
+        if (auto f = NET_OPT(int (*)(void *, std::string), "start_subscribe")) f(agent, "app");
+    }
     printf("{\"ready\":true,\"plugin\":\"%s\",\"logged_in\":%s,\"server_rc\":%d}\n", version.c_str(), logged ? "true" : "false", server.load());
     fflush(stdout);
 

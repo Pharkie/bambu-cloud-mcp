@@ -64,15 +64,16 @@ async function connectConfiguredPrinters(): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  // Start MCP server first so it's available immediately
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  console.error("Bambu Farm MCP server running on stdio.");
-
-  // Connect to printers in the background — don't block startup
-  connectConfiguredPrinters().catch((err) => {
+  // Give configured printers a few seconds to connect before serving, so the first tool call
+  // doesn't fail with "No printers connected"; slow or offline printers keep connecting afterwards.
+  const connecting = connectConfiguredPrinters().catch((err) => {
     console.error("Printer connection error:", err.message);
   });
+  await Promise.race([connecting, new Promise((r) => setTimeout(r, 8000))]);
+
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  console.error("Bambu Cloud MCP server running on stdio.");
 }
 
 main().catch((err) => {
