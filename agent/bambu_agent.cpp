@@ -324,8 +324,9 @@ int main() {
             const char *code = getenv("BAMBU_ACCESS_CODE");
             p.dev_id = dev; p.dev_ip = jstr(line, "ip"); p.username = "bblp"; p.password = code ? code : "";
             p.use_ssl_for_ftp = true; p.use_ssl_for_mqtt = true;
-            p.task_name = name; p.project_name = name; p.preset_name = name + "_plate_1";
+            p.task_name = name; p.project_name = name;
             p.filename = file; p.config_filename = file; p.plate_index = (int)jnum(line, "plate", 1);
+            p.preset_name = name + "_plate_" + std::to_string(p.plate_index);
             p.ams_mapping = "[" + std::to_string(slot) + "]";
             p.ams_mapping2 = "[{\"ams_id\":" + std::to_string(slot / 4) + ",\"slot_id\":" + std::to_string(slot % 4) + "}]";
             p.connection_type = "cloud"; p.print_type = "from_normal"; p.task_use_ams = true;
@@ -341,7 +342,7 @@ int main() {
                 last_st = st; };
             auto cancel = []() { return false; };
             auto wait = [&](int st, std::string info) { log += "wait " + std::to_string(st) + "; "; return true; };
-            // same order as Bambu Studio's PrintJob: LAN upload with cloud record, then cloud, then LAN direct
+            // Choose the route before submitting. A failure may be ambiguous; do not resend via a different route.
             typedef int (*StartFn)(void *, PrintParams, OnUpdateStatusFn, WasCancelledFn, OnWaitFn);
             int r = -1;
             std::string route, tried;
@@ -357,15 +358,10 @@ int main() {
                     std::this_thread::sleep_for(seconds(15));
                 }
             }
-            if (r != 0 && !jbool(line, "lan_only", false)) {
+            if (!lan && !jbool(line, "lan_only", false)) {
                 route = "cloud"; log += "[cloud] ";
                 r = NET(StartFn, "start_print")(agent, p, upd, cancel, wait);
                 tried += "cloud=" + std::to_string(r) + " ";
-            }
-            if (r != 0 && lan) {
-                route = "lan_direct"; log += "[lan_direct] ";
-                r = NET(StartFn, "start_local_print")(agent, p, upd, cancel, wait);
-                tried += "lan_direct=" + std::to_string(r) + " ";
             }
             reply(id, r == 0, "\"result\":" + std::to_string(r) + ",\"route\":\"" + route + "\",\"tried\":\"" + tried +
                                   "\",\"log\":\"" + esc(log.size() > 3000 ? log.substr(0, 1500) + " ... " + log.substr(log.size() - 1500) : log) + "\"");

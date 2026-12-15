@@ -110,6 +110,8 @@ to Bambu Lab's login API; the resulting token is saved readable only by you.
 
 ## Status
 
+See [compatibility and support](docs/compatibility.md) for tested configurations and what to include in a bug report.
+
 Tested on an X1 (firmware 01.11) with Bambu Studio 2.08.02, printer in cloud mode.
 
 - Working: `print_file` end to end (upload, start, AMS slot), status and alerts, print history,
@@ -122,10 +124,14 @@ Tested on an X1 (firmware 01.11) with Bambu Studio 2.08.02, printer in cloud mod
 
 ## Limits
 
-- **Pause, resume, stop and other print-control commands do not work in cloud mode.** The
-  printer only accepts them from Bambu's own apps (command verification), and the plugin will not
-  relay them for other programs. The tools say so straight away; use the printer screen, Bambu Handy
-  or Bambu Studio. Starting a print is not affected: it goes through Bambu's print-job service.
+- **This server cannot pause, resume or stop a print in cloud mode.** Use the printer screen,
+  Bambu Handy or Bambu Studio. On our X1, signing out and back in at the printer cleared HMS
+  `0500_0300_0002_0055`, but the cloud pause command was still rejected. `print_file` uses a separate
+  print-job path; being able to start a job does not mean this server can stop it.
+- Bambu's [third-party integration docs](https://wiki.bambulab.com/en/software/third-party-integration)
+  list a Local Server SDK with documented pause and resume support. SDK access requires approval.
+  We have not verified that it can stop jobs or control an X1 while the printer stays in cloud mode
+  with Handy connected.
 - If you exported presets before December 2026, run `scripts/export-presets.py` again. Older
   versions missed the X1 start G-code, which newer Bambu Studio keeps in a separate template file,
   so sliced files never loaded filament. `slice_for_print` now refuses such presets.

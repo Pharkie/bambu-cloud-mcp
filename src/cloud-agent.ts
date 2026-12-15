@@ -11,6 +11,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
  * (the one Bambu Studio uses) inside the Bambu Studio Flatpak. This gives cloud-mode printers the
  * same command path Bambu Studio has, without LAN-only or Developer Mode.
  */
+export class CloudAgentStartupError extends Error {
+  constructor(cause: unknown) {
+    super("Bambu agent could not start. Check that Flatpak and Bambu Studio are installed and that Studio is signed in.", { cause });
+  }
+}
+
 export interface AgentReply {
   id: number;
   ok: boolean;
@@ -133,7 +139,11 @@ export class CloudAgent {
   }
 
   async call(cmd: string, params: Record<string, any> = {}, timeoutMs = 30000): Promise<AgentReply> {
-    await this.start();
+    try {
+      await this.start();
+    } catch (cause) {
+      throw new CloudAgentStartupError(cause);
+    }
     const id = this.nextId++;
     return new Promise((resolve) => {
       const timer = setTimeout(() => {

@@ -9,6 +9,7 @@
   },
   "scripts": {
     "build": "tsc",
+    "test": "npm run build && node --test tests/*.test.mjs && python3 -m unittest discover -s tests",
     "start": "node dist/index.js",
     "dev": "tsc --watch",
     "build:agent": "make -C agent",

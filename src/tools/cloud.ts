@@ -7,7 +7,8 @@ import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { FleetManager, PrinterConnection } from "../fleet-manager.js";
-import { getCloudAgent } from "../cloud-agent.js";
+import { CloudAgentStartupError, getCloudAgent } from "../cloud-agent.js";
+import { describePrintResult } from "../print-result.js";
 
 const ROOT = path.resolve(__dirname, "..", "..");
 const PRESET_DIR = process.env.BAMBU_PRESET_DIR || path.join(os.homedir(), ".bambu-mcp", "presets");
@@ -181,7 +182,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager): void
   // ---------------------------------------------------------------- printing (cloud mode)
   server.tool(
     "print_file",
-    "Send a sliced .3mf from this computer to the printer and start it, the way Bambu Studio's Send button does (Bambu networking plugin: LAN upload with cloud record, cloud fallback). Works with the printer in normal cloud mode. Confirm with the user that the plate is clear first.",
+    "Submit one sliced .3mf plate to a Bambu printer in cloud mode using one AMS tray. Preview the exact plate and confirm the printer, tray and clear bed with the user before sending. Submission is not confirmation that printing started. Stop via Handy or the printer screen.",
     {
       file: z.string().describe("Absolute path of a sliced .3mf (from slice_for_print)"),
       printer: z.string().optional().describe("Printer ID (omit if only one)"),
@@ -194,17 +195,24 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager): void
     async ({ file, printer, ams_slot, plate, bed_leveling, timelapse, name }) => {
       const agent = getCloudAgent();
       if (!agent) return text("Cloud agent unavailable: build agent/ and install Bambu Studio (Flatpak) signed in. See README.");
-      if (!fs.existsSync(file)) return text(`No such file: ${file}`);
+      const abs = path.resolve(file);
+      const checked = await run("python3", [path.join(ROOT, "scripts", "check_print.py"), abs, String(plate ?? 1)], 15000);
+      if (checked.code !== 0) return { ...text(checked.err.trim() || "Could not validate the sliced file. Check Python 3 and the file path."), isError: true };
       const conn = one(fleet, printer);
       agent.setAccessCode(conn.config.accessCode);
-      const job = name || path.basename(file).replace(/(\.gcode)?\.3mf$/i, "");
-      const r = await agent.call("print", {
-        dev: conn.config.serialNumber, ip: conn.config.host, file, name: job,
-        slot: ams_slot ?? 0, plate: plate ?? 1, level: bed_leveling !== false, timelapse: !!timelapse,
-      }, 15 * 60 * 1000);
-      return text(r.ok
-        ? `Print job '${job}' sent (${r.route}; ${r.tried ?? ""}). Use get_status to follow it.`
-        : `Print job failed (result ${r.result ?? "?"}, route ${r.route ?? "?"}, tried ${r.tried ?? "?"}): ${r.error || r.log || ""}`);
+      const job = name || path.basename(abs).replace(/(\.gcode)?\.3mf$/i, "");
+      let r;
+      try {
+        r = await agent.call("print", {
+          dev: conn.config.serialNumber, ip: conn.config.host, file: abs, name: job,
+          slot: ams_slot ?? 0, plate: plate ?? 1, level: bed_leveling !== false, timelapse: !!timelapse,
+        }, 15 * 60 * 1000);
+      } catch (error) {
+        if (error instanceof CloudAgentStartupError) return { ...text(`${error.message} No print was submitted by this call.`), isError: true };
+        r = { ok: false };
+      }
+      const result = describePrintResult(job, r);
+      return { ...text(result.message), isError: result.failed };
     },
   );
 
