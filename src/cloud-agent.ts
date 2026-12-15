@@ -1,4 +1,5 @@
-import { spawn, ChildProcessWithoutNullStreams } from "child_process";
+import { spawn, ChildProcess } from "child_process";
+import { Writable } from "stream";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -35,7 +36,7 @@ function slicerUuid(): string {
 }
 
 export class CloudAgent {
-  private proc?: ChildProcessWithoutNullStreams;
+  private proc?: ChildProcess;
   private buf = "";
   private nextId = 1;
   private pending = new Map<number, (r: AgentReply) => void>();
@@ -64,16 +65,21 @@ export class CloudAgent {
       `--filesystem=${path.dirname(this.bin)}`,
       `--filesystem=${os.homedir()}`,
       `--env=BAMBU_SLICER_UUID=${slicerUuid()}`,
-      ...(this.accessCode ? [`--env=BAMBU_ACCESS_CODE=${this.accessCode}`] : []),
+      // the access code goes in through a pipe (--env-fd), never on a command line other users can see in `ps`
+      ...(this.accessCode ? ["--env-fd=3"] : []),
       ...(process.env.BAMBU_AGENT_LOG ? ["--env=BAMBU_AGENT_DEBUG=1"] : []),
       "com.bambulab.BambuStudio",
     ];
     this.buf = "";
-    this.proc = spawn("flatpak", args, { stdio: ["pipe", "pipe", "pipe"] });
+    this.proc = spawn("flatpak", args, { stdio: ["pipe", "pipe", "pipe", "pipe"] });
     const proc = this.proc;
+    if (this.accessCode) {
+      const envPipe = proc.stdio[3] as Writable;
+      envPipe.end(`BAMBU_ACCESS_CODE=${this.accessCode}\0`);
+    }
     let stderrTail = "";
     const logFile = process.env.BAMBU_AGENT_LOG;
-    proc.stderr.on("data", (d: Buffer) => {
+    proc.stderr!.on("data", (d: Buffer) => {
       stderrTail = (stderrTail + d.toString()).slice(-2000);
       if (logFile) fs.appendFileSync(logFile, d);
     });
@@ -82,7 +88,7 @@ export class CloudAgent {
       let started = false;
       let lastError = "";
       const timer = setTimeout(() => reject(new Error("bambu_agent did not start within 60 s")), 60000);
-      proc.stdout.on("data", (d: Buffer) => {
+      proc.stdout!.on("data", (d: Buffer) => {
         this.buf += d.toString();
         let nl;
         while ((nl = this.buf.indexOf("\n")) >= 0) {
@@ -141,7 +147,7 @@ export class CloudAgent {
         resolve({ id, ok: false, error: "bambu_agent is not running" });
         return;
       }
-      this.proc.stdin.write(JSON.stringify({ id, cmd, ...params }) + "\n");
+      this.proc.stdin!.write(JSON.stringify({ id, cmd, ...params }) + "\n");
     });
   }
 }

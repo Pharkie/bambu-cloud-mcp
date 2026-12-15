@@ -117,7 +117,7 @@ export function registerPrintControlTools(
 ): void {
   server.tool(
     "pause_print",
-    "Pause the current print on a printer (or all printers).",
+    "Pause the current print on a printer (or all printers). Needs the printer in LAN-only + Developer Mode: in cloud mode Bambu only accepts this command from its own apps.",
     {
       printer: z
         .string()
@@ -134,7 +134,7 @@ export function registerPrintControlTools(
 
   server.tool(
     "resume_print",
-    "Resume a paused print on a printer (or all printers).",
+    "Resume a paused print on a printer (or all printers). Needs the printer in LAN-only + Developer Mode: in cloud mode Bambu only accepts this command from its own apps.",
     {
       printer: z
         .string()
@@ -151,7 +151,7 @@ export function registerPrintControlTools(
 
   server.tool(
     "stop_print",
-    "Stop/cancel the current print on a printer (or all printers). WARNING: This cannot be undone.",
+    "Stop/cancel the current print on a printer (or all printers). WARNING: This cannot be undone. Needs the printer in LAN-only + Developer Mode: in cloud mode Bambu only accepts this command from its own apps.",
     {
       printer: z
         .string()
@@ -168,7 +168,7 @@ export function registerPrintControlTools(
 
   server.tool(
     "start_print",
-    "Start printing a file that is already on the printer's SD card. Supports .3mf and .gcode files. Use list_files to see available files, or upload_file to add one first.",
+    "Start printing a file that is already on the printer's SD card. Supports .3mf and .gcode files. Use list_files to see available files, or upload_file to add one first. Needs the printer in LAN-only + Developer Mode: in cloud mode Bambu only accepts this command from its own apps.",
     {
       printer: z
         .string()
@@ -300,7 +300,7 @@ export function registerPrintControlTools(
 
   server.tool(
     "start_prints",
-    "Start multiple prints across different printers in parallel. Much faster than calling start_print multiple times.",
+    "Start multiple prints across different printers in parallel. Much faster than calling start_print multiple times. Needs the printer in LAN-only + Developer Mode: in cloud mode Bambu only accepts this command from its own apps.",
     {
       jobs: z
         .array(

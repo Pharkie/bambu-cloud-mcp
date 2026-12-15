@@ -18,7 +18,7 @@ export function registerHardwareTools(
 ): void {
   server.tool(
     "set_speed",
-    "Set print speed on a printer (or all printers). Use a profile name or a raw percentage.",
+    "Set print speed on a printer (or all printers). Use a profile name or a raw percentage. Needs the printer in LAN-only + Developer Mode: in cloud mode Bambu only accepts this command from its own apps.",
     {
       printer: z
         .string()
@@ -89,9 +89,14 @@ export function registerHardwareTools(
       const node = light || "chamber_light";
       return fleet.executeOnPrinters(printer, async (conn) => {
         await conn.mqtt.setLED(mode, node);
-        // H2D has a second chamber light node for the right side
-        if (node === "chamber_light" && conn.config.model?.toUpperCase() === "H2D") {
-          await conn.mqtt.setLED(mode, "chamber_light2");
+        // H2-series printers (H2D, H2S, H2C...) have a second chamber light node. Switch it whenever the
+        // printer reports one, so it works without the model being set in the config.
+        if (node === "chamber_light") {
+          const lights: any[] = (conn.mqtt.getCachedStatus() as any)?.lights_report ?? [];
+          const model = (conn.config.model || "").toUpperCase();
+          if (lights.some((l) => l?.node === "chamber_light2") || model.startsWith("H2")) {
+            await conn.mqtt.setLED(mode, "chamber_light2");
+          }
         }
         return `${node.replace("_", " ")} turned ${mode}.`;
       });
@@ -100,7 +105,7 @@ export function registerHardwareTools(
 
   server.tool(
     "set_temperature",
-    "Set nozzle or bed temperature on a printer. Includes safety limits (nozzle max 300C, bed max 120C).",
+    "Set nozzle or bed temperature on a printer. Includes safety limits (nozzle max 300C, bed max 120C). Needs the printer in LAN-only + Developer Mode: in cloud mode Bambu only accepts this command from its own apps.",
     {
       printer: z
         .string()
@@ -141,7 +146,7 @@ export function registerHardwareTools(
 
   server.tool(
     "set_nozzle",
-    "Set the nozzle diameter on a printer (for profile selection).",
+    "Set the nozzle diameter on a printer (for profile selection). Needs the printer in LAN-only + Developer Mode: in cloud mode Bambu only accepts this command from its own apps.",
     {
       printer: z
         .string()

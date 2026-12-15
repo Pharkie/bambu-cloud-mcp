@@ -180,7 +180,7 @@ export class BambuMQTTClient {
       }
       if (!r.ok) throw new Error(`Cloud command '${command}' failed: ${r.error || "send_rc " + r.send_rc}`);
       const data = r.reply?.[t];
-      if (data && data.result && data.result !== "success") {
+      if (data && data.result && String(data.result).toLowerCase() !== "success") {
         throw new Error(`Printer rejected '${command}': ${data.reason || data.result}`);
       }
       return data || { sent: true, command, transport: "cloud" };

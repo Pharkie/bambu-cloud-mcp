@@ -17,7 +17,7 @@ export function registerGcodeTools(
 ): void {
   server.tool(
     "send_gcode",
-    "Send a raw G-code command to a printer (or all printers). Some dangerous commands are blocked for safety.",
+    "Send a raw G-code command to a printer (or all printers). Some dangerous commands are blocked for safety. Needs the printer in LAN-only + Developer Mode: in cloud mode Bambu only accepts this command from its own apps.",
     {
       printer: z
         .string()
@@ -53,7 +53,7 @@ export function registerGcodeTools(
 
   server.tool(
     "skip_objects",
-    "Skip specific objects during a multi-object print. Skipped objects will not be printed.",
+    "Skip specific objects during a multi-object print. Skipped objects will not be printed. Needs the printer in LAN-only + Developer Mode: in cloud mode Bambu only accepts this command from its own apps.",
     {
       printer: z
         .string()

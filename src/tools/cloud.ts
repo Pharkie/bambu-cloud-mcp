@@ -88,7 +88,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager): void
       name: z.string().optional().describe("Output name, e.g. bracket.3mf (default: first file's name)"),
       out_dir: z.string().optional().describe("Output folder (default ~/.bambu-mcp/work/<name>)"),
       brim_width_mm: z.number().min(0).max(20).optional().describe("Outer brim width in mm, 0 = none (default: preset)"),
-      overrides: z.record(z.string()).optional().describe("Extra process settings to override, e.g. {\"sparse_infill_density\":\"25%\",\"wall_loops\":\"4\"}"),
+      overrides: z.record(z.string(), z.string()).optional().describe("Extra process settings to override, e.g. {\"sparse_infill_density\":\"25%\",\"wall_loops\":\"4\"}"),
     },
     async ({ files, name, out_dir, brim_width_mm, overrides }) => {
       for (const f of ["machine.json", "process.json", "filament.json"]) {
@@ -118,6 +118,21 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager): void
         proc = path.join(dir, "process.json");
         fs.writeFileSync(proc, JSON.stringify(p, null, 1));
       }
+      const missing = files.filter((f) => !fs.existsSync(f));
+      if (missing.length) return text(`File not found: ${missing.join(", ")}`);
+      // The slicer runs in the Bambu Studio Flatpak, which only sees the home folder. Copy models from
+      // anywhere else (another drive, /tmp, the Flatpak's own sample models) next to the output first.
+      const home = os.homedir() + path.sep;
+      const staged = files.map((f) => {
+        const abs = path.resolve(f);
+        // ~/.local/share/flatpak (user-installed Flatpaks) is hidden from the sandbox even though it is in home
+        if (abs.startsWith(home) && !abs.startsWith(path.join(home, ".local", "share", "flatpak") + path.sep)) return abs;
+        const inDir = path.join(dir, "inputs");
+        fs.mkdirSync(inDir, { recursive: true });
+        const copy = path.join(inDir, path.basename(abs));
+        fs.copyFileSync(abs, copy);
+        return copy;
+      });
       const out3mf = `${base}.3mf`;
       try { fs.unlinkSync(path.join(dir, "result.json")); } catch {}
       const r = await run("flatpak", [
@@ -125,7 +140,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager): void
         "--load-settings", `${path.join(PRESET_DIR, "machine.json")};${proc}`,
         "--load-filaments", path.join(PRESET_DIR, "filament.json"),
         "--arrange", "1", "--orient", "0", "--slice", "0",
-        "--export-3mf", out3mf, "--outputdir", dir, ...files,
+        "--export-3mf", out3mf, "--outputdir", dir, ...staged,
       ], 20 * 60 * 1000);
       let summary: string;
       try {
@@ -227,7 +242,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager): void
   // ---------------------------------------------------------------- camera
   server.tool(
     "camera_snapshot",
-    "Take a still from the printer's chamber camera. Uses the live RTSPS stream if 'LAN Only Liveview' happens to be on; otherwise reads the camera recording the printer writes to its SD card while printing (X1 series, no setting change needed, a few seconds behind live). When the printer is idle it returns the last recorded frame and says how old it is.",
+    "Take a still from the printer's chamber camera. Uses the live RTSPS stream if 'LAN Only Liveview' happens to be on; otherwise reads the camera recording the printer writes to its SD card while printing (X1 and H2 series, which keep chamber recordings in /ipcam; no setting change needed, a few seconds behind live). When the printer is idle it returns the last recorded frame and says how old it is.",
     { printer: z.string().optional() },
     async ({ printer }) => {
       const conn = one(fleet, printer);

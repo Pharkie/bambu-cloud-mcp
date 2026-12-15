@@ -8,7 +8,7 @@ export function registerAmsTools(
 ): void {
   server.tool(
     "change_filament",
-    "Change to a different AMS filament tray on a printer.",
+    "Change to a different AMS filament tray on a printer. Needs the printer in LAN-only + Developer Mode: in cloud mode Bambu only accepts this command from its own apps.",
     {
       printer: z
         .string()
@@ -43,7 +43,7 @@ export function registerAmsTools(
 
   server.tool(
     "unload_filament",
-    "Unload the current filament from the extruder on a printer (or all printers).",
+    "Unload the current filament from the extruder on a printer (or all printers). Needs the printer in LAN-only + Developer Mode: in cloud mode Bambu only accepts this command from its own apps.",
     {
       printer: z
         .string()

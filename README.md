@@ -61,7 +61,7 @@ The trade-off is honest: in cloud mode Bambu only accepts pause/stop from its ow
 | Printing | `slice_for_print`, `preview_plate`, `print_file`; in LAN mode only: `start_print` (file on the SD card) |
 | Printability | `analyze_model` |
 | Camera | `camera_snapshot`, `set_recording`, `set_timelapse` |
-| AMS | `change_filament`, `unload_filament`, `set_nozzle` |
+| AMS | in LAN mode only: `change_filament`, `unload_filament`, `set_nozzle` |
 | Files | `list_files`, `upload_file`, `download_file`, `delete_file` |
 | MakerWorld | `makerworld_search`, `makerworld_model`, `makerworld_download` |
 | Fleet | `add_printer`, `remove_printer`, `reconnect_printer` |
@@ -115,7 +115,10 @@ Tested on an X1 (firmware 01.11) with Bambu Studio 2.08.02, printer in cloud mod
 - Working: `print_file` end to end (upload, start, AMS slot), status and alerts, print history,
   SD card files, slicing, previews, overhang check, camera frames during a print, chamber light,
   MakerWorld search and download.
-- Linux only for now.
+- Community reports ([#2](https://github.com/abdel-darwish-27/bambu-cloud-mcp/issues/2)): H2S in cloud
+  mode works for status, AMS, firmware, history, chamber light and SD files. More reports welcome.
+- Linux only for now. A macOS port is being tested in
+  [#1](https://github.com/abdel-darwish-27/bambu-cloud-mcp/issues/1).
 
 ## Limits
 
