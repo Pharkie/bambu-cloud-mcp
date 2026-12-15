@@ -1,6 +1,7 @@
 # Bambu Cloud MCP
 
 [![build](https://github.com/abdel-darwish-27/bambu-cloud-mcp/actions/workflows/build.yml/badge.svg)](https://github.com/abdel-darwish-27/bambu-cloud-mcp/actions/workflows/build.yml)
+[![Bambu Cloud MCP on Glama](https://glama.ai/mcp/servers/abdel-darwish-27/bambu-cloud-mcp/badges/score.svg)](https://glama.ai/mcp/servers/abdel-darwish-27/bambu-cloud-mcp)
 
 Let an AI assistant run your Bambu Lab printer: find models on MakerWorld, slice, check
 overhangs, print, and watch the camera. Your printer stays in **cloud mode**, so Bambu Handy keeps
@@ -132,3 +133,7 @@ Built on [griches/bambu-mcp](https://github.com/griches/bambu-mcp) (MIT). Server
 `agent/` is AGPL-3.0 because it uses a header from [Bambu Studio](https://github.com/bambulab/BambuStudio).
 Images show [3DBenchy](https://www.3dbenchy.com/) by Creative Tools (CC BY-ND 4.0) and MakerWorld
 listings by their creators. Not affiliated with Bambu Lab.
+
+## Try it on Glama
+
+The [Glama listing](https://glama.ai/mcp/servers/abdel-darwish-27/bambu-cloud-mcp) shows every tool and its quality score, and you can poke at it in the browser with [MCP Inspector](https://glama.ai/mcp/inspector) before installing.
