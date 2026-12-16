@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check a sliced plate without extracting any files or talking to a printer."""
 import json
+import math
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -38,13 +39,21 @@ def validate(file, plate):
                 continue
             if meta.get('outside') == 'true':
                 raise ValueError(f'Slicer reports objects outside the print area on plate {plate}.')
-            filaments = {item.get('id') for item in node.findall('filament') if item.get('id')}
-            if len(filaments) > 1:
+            entries = node.findall('filament')
+            if len(entries) > 1:
                 raise ValueError('This tool maps only one AMS filament. Use Bambu Studio for a multi-filament plate.')
-            if filaments and filaments != {'1'}:
+            if entries and entries[0].get('id') != '1':
                 raise ValueError('This tool maps filament 1 only; the selected plate uses a different filament ID.')
+            filament = entries[0] if entries else ET.Element('filament')
+            try:
+                grams = float(filament.get('used_g', ''))
+                if not math.isfinite(grams) or grams <= 0:
+                    grams = None
+            except ValueError:
+                grams = None
             return {'model_id': meta.get('printer_model_id') or '',
-                    'filament_type': next(iter(node.findall('filament')), ET.Element('filament')).get('type', '')}
+                    'filament_type': filament.get('type', ''),
+                    'filament_color': filament.get('color', ''), 'estimated_g': grams}
         return {}
 
 

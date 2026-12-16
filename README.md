@@ -53,6 +53,11 @@ See overhangs and suggested orientations, then slice with your own Bambu Studio 
 
 Run `preview_plate` to see the selected plate. Confirm the printer, material, chosen AMS tray and a clear bed before using `print_file`. Once a job starts, check progress, alerts and available camera stills in the assistant, or switch to Handy.
 
+- **Check the spool:** `preflight_print` previews a sliced plate and suggests a tray only if the printer reports one matching material and colour. Supply `remaining_g` and an explicit tray to compare your estimate of net filament left with the slicer's estimate. Without both weights, sufficiency is unknown.
+- **Make another:** `save_print_recipe` keeps a local copy of the exact sliced 3MF, selected plate, printer and previous tray. `list_print_recipes` finds saved names. `prepare_reprint` checks the archived file and current AMS before showing a new preview. Keep separate names for different versions.
+
+These checks and recipes support single-filament plates. They never upload or start a print. Confirm the actual spool and a clear bed before sending.
+
 > Find a cable organiser on MakerWorld, check the overhangs, slice it in PLA and show me the plate before printing.
 
 <details>

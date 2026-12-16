@@ -21,6 +21,7 @@ export class BambuMQTTClient {
   private connected: boolean = false;
   private lastStatus: PrinterStatus = {};
   private lastStatusTime: number = 0;
+  private lastAmsTime = 0;
   private signedSequenceId: number = firstSignedSequenceId();
   private signingTrustInstalled = false;
   private signingTrustChecked = false;
@@ -94,6 +95,7 @@ export class BambuMQTTClient {
           if (status) {
             this.lastStatus = { ...this.lastStatus, ...status };
             this.lastStatusTime = Date.now();
+            if (status.ams !== undefined) this.lastAmsTime = Array.isArray(status.ams?.ams) ? this.lastStatusTime : 0;
           }
         } catch {}
       });
@@ -149,6 +151,7 @@ export class BambuMQTTClient {
       this.client.end();
       this.connected = false;
       this.lastStatus = {};
+      this.lastAmsTime = 0;
     }
   }
 
@@ -287,6 +290,7 @@ export class BambuMQTTClient {
   getCachedStatus(): PrinterStatus {
     return {
       ...this.lastStatus,
+      _ams_age_seconds: this.lastAmsTime ? (Date.now() - this.lastAmsTime) / 1000 : null,
       _cached_at: this.lastStatusTime
         ? new Date(this.lastStatusTime).toISOString()
         : null,
