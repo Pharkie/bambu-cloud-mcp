@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 420" role="img" aria-labelledby="title desc">
+  <title id="title">Bambu Cloud MCP</title><desc id="desc">Keep Bambu Handy. Print with your assistant. An X1 Carbon-inspired silver printer with a layered print behind its smoked glass door.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#101c2b"/><stop offset="1" stop-color="#172e40"/></linearGradient>
+    <linearGradient id="silver" x2="1" y2="1"><stop stop-color="#e2e6e8"/><stop offset="1" stop-color="#8b939a"/></linearGradient>
+    <linearGradient id="side" x2="1" y2=".7"><stop stop-color="#aab0b7"/><stop offset="1" stop-color="#707980"/></linearGradient>
+    <linearGradient id="glass" x2=".4" y2="1"><stop stop-color="#232f37"/><stop offset="1" stop-color="#10171e"/></linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="#87c9bf" stroke-opacity=".13"/></pattern>
+    <clipPath id="panel"><rect width="1100" height="420" rx="28"/></clipPath>
+  </defs>
+  <g clip-path="url(#panel)">
+    <rect width="1100" height="420" fill="url(#bg)"/>
+    <path d="M646 0H1100V420H550Z" fill="url(#grid)"/>
+    <path d="M646 0L550 420" stroke="#65e6cf" stroke-opacity=".18"/>
+    <rect x="58" y="55" width="51" height="51" rx="13" fill="#254356"/>
+    <path d="M71 70H96V89H71Z M78 75H90L86 80H82Z" fill="none" stroke="#6cebd4" stroke-width="2"/>
+    <path d="M76 88L84 84L92 88L84 92Z" fill="#f4ae78"/>
+    <text x="126" y="86" fill="#83e9d6" font-family="monospace" font-size="21" letter-spacing="2">OPEN-SOURCE MCP</text>
+    <g fill="#f5fafc" font-family="system-ui, sans-serif" font-weight="750" font-size="68" letter-spacing="-2">
+      <text x="55" y="185">Bambu Cloud</text><text x="55" y="253">MCP</text>
+    </g>
+    <text x="58" y="311" fill="#d4e5ed" font-family="system-ui, sans-serif" font-size="26">Print with your assistant.</text>
+    <text x="58" y="346" fill="#d4e5ed" font-family="system-ui, sans-serif" font-size="26">Keep Bambu Handy.</text>
+    <g stroke-linecap="round" stroke-linejoin="round">
+      <ellipse cx="836" cy="345" rx="170" ry="24" fill="#0b1420" opacity=".64"/>
+      <path d="M734 93L803 57H1011L943 93Z" fill="url(#silver)" stroke="#d0d5d8" stroke-width="1.5"/>
+      <path d="M760 88L808 63H989L944 88Z" fill="#3c454c" stroke="#747d85" stroke-width="1.5"/>
+      <path d="M943 93L1011 57V286L943 328Z" fill="url(#side)" stroke="#c2c9ce" stroke-width="1.5"/>
+      <path d="M955 104L999 81V282L955 310Z" fill="none" stroke="#525b64" stroke-opacity=".46"/>
+      <path d="M981 248V270 M988 244V266 M995 240V262" fill="none" stroke="#414a52" stroke-width="2"/>
+      <rect x="731" y="92" width="214" height="236" rx="8" fill="url(#silver)" stroke="#d9dee0" stroke-width="1.5"/>
+      <rect x="739" y="127" width="198" height="190" rx="5" fill="#12191f"/>
+      <rect x="745" y="133" width="186" height="178" rx="4" fill="url(#glass)" stroke="#4d575f"/>
+      <path d="M756 169H916 M767 150V279 M905 150V279" stroke="#7f8c94" stroke-opacity=".48" stroke-width="3"/>
+      <path d="M820 162H852V178L844 191H830L820 178Z" fill="#a7b1b6"/>
+      <path d="M781 268H887L906 284H763Z" fill="#59656c"/>
+      <path d="M807 254L837 239L867 254L837 269Z M807 246L837 231L867 246L837 261Z M807 238L837 223L867 238L837 253Z" fill="#f4ae78" stroke="#a96451" stroke-width="2"/>
+      <path d="M748 145L824 135H857L748 222Z" fill="#d7e7ef" opacity=".085"/>
+      <rect x="923" y="211" width="5" height="28" rx="2.5" fill="#c6cdd1"/>
+      <path d="M746 105H727V124H746" fill="#4e585f"/>
+      <rect x="708" y="93" width="73" height="44" rx="5" fill="#131b22" stroke="#8c959c" stroke-width="2"/>
+      <rect x="715" y="100" width="59" height="30" rx="3" fill="#22313a"/>
+      <circle cx="736" cy="115" r="8" fill="none" stroke="#6cebd4" stroke-width="2"/>
+      <path d="M733 115L735 117L739 112 M751 111H768 M751 118H765" fill="none" stroke="#b3d6d5" stroke-width="1.3"/>
+      <path d="M898 111H923" stroke="#666f76" stroke-width="2"/>
+      <path d="M650 192H707 M626 192H638 M626 235H681L708 220 M1006 219H1041L1067 245" fill="none" stroke="#6cebd4" stroke-width="2" stroke-dasharray="3 7"/>
+      <circle cx="626" cy="192" r="6" fill="#6cebd4"/><circle cx="626" cy="235" r="6" fill="#f4ae78"/><circle cx="1067" cy="245" r="6" fill="#6cebd4"/>
+    </g>
+  </g>
+</svg>
