@@ -9,6 +9,8 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { FleetManager, PrinterConnection } from "../fleet-manager.js";
 import { CloudAgentStartupError, getCloudAgent } from "../cloud-agent.js";
 import { describePrintResult } from "../print-result.js";
+import { assessFilament, slotLabel, type SliceInfo } from "../print-preflight.js";
+import { fileSha256, PrintRecipes, recipeName } from "../print-recipes.js";
 
 const ROOT = path.resolve(__dirname, "..", "..");
 const PRESET_DIR = process.env.BAMBU_PRESET_DIR || path.join(os.homedir(), ".bambu-mcp", "presets");
@@ -79,7 +81,52 @@ function makerworldToken(): string | undefined {
   return fs.existsSync(f) ? fs.readFileSync(f, "utf8").trim() : undefined;
 }
 
-export function registerCloudTools(server: McpServer, fleet: FleetManager): void {
+async function inspectSlice(file: string, plate: number): Promise<SliceInfo> {
+  const checked = await run("python3", [path.join(ROOT, "scripts", "check_print.py"), file, String(plate)], 15000);
+  if (checked.code !== 0) throw new Error(checked.err.trim() || "Could not validate the sliced file.");
+  return JSON.parse(checked.out);
+}
+
+export function registerCloudTools(server: McpServer, fleet: FleetManager, recipes = new PrintRecipes()): void {
+  const remainingGrams = z.number().finite().nonnegative().optional().describe("Measured or estimated net filament grams remaining on the explicitly selected spool (exclude spool weight)");
+  const trayIndex = z.number().int().min(0).max(15);
+  const plateIndex = z.number().int().min(1).safe();
+  const errorResult = (error: unknown) => ({ ...text(error instanceof Error ? error.message : "Could not prepare print."), isError: true });
+
+  async function preflight(args: { file: string; printer?: string; plate?: number; ams_slot?: number; remaining_g?: number },
+    saved?: { name: string; original: string; sha256: string; ams_slot: number }) {
+    const { file, printer, plate = 1, ams_slot, remaining_g } = args;
+    if (remaining_g !== undefined && ams_slot === undefined) throw new Error("Select an explicit AMS tray before entering spool weight.");
+    const abs = path.resolve(file);
+    const info = await inspectSlice(abs, plate);
+    const conn = one(fleet, printer);
+    const status = await conn.mqtt.requestStatus().catch(() => undefined);
+    const check = assessFilament(info, status, ams_slot, remaining_g);
+    const weight = check.estimate === undefined ? "Slicer weight estimate unavailable."
+      : `Estimated filament: ${check.estimate} g.`;
+    const supply = check.estimate === undefined || remaining_g === undefined ? "Enough filament: unknown."
+      : check.shortage ? `Estimated shortage: ${remaining_g} g available. Swap or refill the spool before sending.`
+      : `${remaining_g} g available by your estimate. Allow extra for waste and measurement error.`;
+    const summary = [
+      ...(saved ? [`Recipe: ${saved.name} · previous tray: ${slotLabel(saved.ams_slot)} (rechecked below)`] : []),
+      `File: ${saved?.original ?? path.basename(abs)} · plate ${plate}`,
+      `Printer: ${conn.config.name} (${conn.config.id})`,
+      `Slice: ${info.model_id || "model not declared"} · ${check.expected ?? "material unknown"} · ${check.expectedColor ?? "colour unknown"}`,
+      ...(check.slot === undefined ? [] : [`${ams_slot === undefined ? "Suggested" : "Selected"} tray: ${slotLabel(check.slot)} (index ${check.slot}) · reported ${check.tray?.material ?? "unknown material"} · ${check.tray?.color ?? "unknown colour"}`]),
+      check.guidance, weight, supply, "Nothing was uploaded or started. Confirm the tray, physical spool and clear bed before sending.",
+      ...(check.slot === undefined || check.shortage || check.mismatch ? [] : [`Review these print options: ${JSON.stringify({ file: abs, printer: conn.config.id, plate, ams_slot: check.slot, ...(saved ? { expected_sha256: saved.sha256, name: saved.name } : {}) })}`]),
+    ].join("\n");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bambu-preflight-"));
+    try {
+      const png = path.join(dir, "plate.png");
+      const rendered = await run("python3", [path.join(ROOT, "scripts", "render_plate.py"), abs, png, "--plate", String(plate)], 120000);
+      if (rendered.code !== 0 || !fs.existsSync(png)) return text(`${summary}\nPreview image unavailable. Verify the plate visually in Bambu Studio.`);
+      return { content: [...text(summary).content, imageFile(png)] };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
   // ---------------------------------------------------------------- slicing & preview
   server.tool(
     "slice_for_print",
@@ -179,10 +226,49 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager): void
     },
   );
 
+  server.tool(
+    "preflight_print",
+    "Read-only preview of a single-filament sliced 3MF. Suggest one AMS tray only when material and colour match uniquely. Optionally compare slicer grams to your spool estimate. No upload or print.",
+    {
+      file: z.string().describe("Path to a sliced 3MF"),
+      printer: z.string().optional().describe("Printer ID (omit if only one)"),
+      plate: plateIndex.optional(),
+      ams_slot: trayIndex.optional().describe("Choose an explicit tray or omit for a suggestion (0 = A1, 1 = A2)"),
+      remaining_g: remainingGrams,
+    },
+    (args) => preflight(args).catch(errorResult),
+  );
+
+  server.tool("save_print_recipe", "Save a private local copy of one sliced 3MF with its embedded slice settings, plate, printer ID and previously selected tray. Does not print or replace an existing recipe.", {
+    name: recipeName.describe("Unique name, e.g. hooks-v1"), file: z.string(), printer: z.string().optional(),
+    plate: plateIndex.optional(), ams_slot: trayIndex,
+  }, async ({ name, file, printer, plate = 1, ams_slot }) => {
+    try {
+      await recipes.save(name, path.resolve(file), { printer: one(fleet, printer).config.id, plate, ams_slot }, inspectSlice);
+      return text(`Saved ${name} locally. Use prepare_reprint to check the file and current spool. Nothing was sent to print.`);
+    } catch (error) { return errorResult(error); }
+  });
+
+  server.tool("list_print_recipes", "List names of locally saved print recipes.", {}, async () => {
+    try {
+      const names = await recipes.list();
+      return text(names.length ? names.join("\n") : "No print recipes saved yet.");
+    } catch (error) { return errorResult(error); }
+  });
+
+  server.tool("prepare_reprint", "Verify the saved 3MF, preview the saved plate and recheck the current spool. Does not automatically reuse the old tray or send a print.", {
+    name: recipeName, ams_slot: trayIndex.optional(), remaining_g: remainingGrams,
+  }, async ({ name, ams_slot, remaining_g }) => {
+    try {
+      const saved = await recipes.load(name);
+      return await preflight({ file: saved.file, plate: saved.plate, printer: saved.printer, ams_slot, remaining_g }, { ...saved, name });
+    } catch (error) { return errorResult(error); }
+  });
+
   // ---------------------------------------------------------------- printing (cloud mode)
   server.tool(
     "print_file",
-    "Submit one sliced .3mf plate to a Bambu printer in cloud mode using one AMS tray. Preview the exact plate and confirm the printer, tray and clear bed with the user before sending. Submission is not confirmation that printing started. Stop via Handy or the printer screen.",
+    "Submit one sliced .3mf plate to a Bambu printer in cloud mode using one AMS tray. Run preflight_print with the same file, printer, plate and tray, then confirm the selection and a clear bed with the user. Submission is not confirmation that printing started. Stop via Handy or the printer screen.",
     {
       file: z.string().describe("Absolute path of a sliced .3mf (from slice_for_print)"),
       printer: z.string().optional().describe("Printer ID (omit if only one)"),
@@ -191,13 +277,16 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager): void
       bed_leveling: z.boolean().optional().describe("Default true"),
       timelapse: z.boolean().optional().describe("Default false"),
       name: z.string().optional().describe("Job name in the app/history (default: file name)"),
+      expected_sha256: z.string().regex(/^[a-f0-9]{64}$/).optional().describe("Use the fingerprint returned by prepare_reprint"),
     },
-    async ({ file, printer, ams_slot, plate, bed_leveling, timelapse, name }) => {
+    async ({ file, printer, ams_slot, plate, bed_leveling, timelapse, name, expected_sha256 }) => {
+      const abs = path.resolve(file);
+      try {
+        await inspectSlice(abs, plate ?? 1);
+        if (expected_sha256 && await fileSha256(abs) !== expected_sha256) throw new Error("The print file changed after the recipe preview. Nothing was submitted.");
+      } catch (error) { return errorResult(error); }
       const agent = getCloudAgent();
       if (!agent) return text("Cloud agent unavailable: build agent/ and install Bambu Studio (Flatpak) signed in. See README.");
-      const abs = path.resolve(file);
-      const checked = await run("python3", [path.join(ROOT, "scripts", "check_print.py"), abs, String(plate ?? 1)], 15000);
-      if (checked.code !== 0) return { ...text(checked.err.trim() || "Could not validate the sliced file. Check Python 3 and the file path."), isError: true };
       const conn = one(fleet, printer);
       agent.setAccessCode(conn.config.accessCode);
       const job = name || path.basename(abs).replace(/(\.gcode)?\.3mf$/i, "");
