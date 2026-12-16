@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Bambu Cloud MCP logo: a layered print inside a connected frame</title>
+  <rect x="2" y="2" width="124" height="124" rx="30" fill="#101c2b"/>
+  <path d="M33 36H95V91H33Z M33 45V30H95V45" fill="none" stroke="#6cebd4" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M50 49H76L69 59H57Z" fill="#6cebd4"/>
+  <path d="M43 76L63 66L84 76L63 86Z M43 86L63 96L84 86" fill="none" stroke="#f4ae78" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="95" cy="30" r="5" fill="#6cebd4"/>
+</svg>
