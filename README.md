@@ -183,3 +183,10 @@ listings by their creators. Not affiliated with Bambu Lab.
 ## Try it on Glama
 
 The [Glama listing](https://glama.ai/mcp/servers/abdel-darwish-27/bambu-cloud-mcp) shows every tool and its quality score, and you can poke at it in the browser with [MCP Inspector](https://glama.ai/mcp/inspector) before installing.
+
+## Star history
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=abdel-darwish-27%2Fbambu-cloud-mcp&amp;type=date&amp;theme=dark">
+  <img width="640" alt="GitHub star history for Bambu Cloud MCP" src="https://api.star-history.com/svg?repos=abdel-darwish-27%2Fbambu-cloud-mcp&amp;type=date">
+</picture>
