@@ -5,7 +5,8 @@
 
 Let an AI assistant run your Bambu Lab printer: find models on MakerWorld, slice, check
 overhangs, print, and watch the camera. Your printer stays in **cloud mode**, so Bambu Handy keeps
-working. No LAN-only mode, no Developer Mode, no extracted keys.
+working. No LAN-only mode, no Developer Mode. This server ships without any keys: the one it needs
+is copied from your own Bambu Studio during setup.
 
 ## How it differs
 
@@ -17,16 +18,17 @@ printing), or signing commands with the private key extracted from Bambu Connect
 | --- | --- | --- | --- |
 | Printer mode | Normal cloud mode, Handy keeps working | LAN-only + Developer Mode | Developer Mode recommended |
 | How prints are sent | Bambu's own networking plugin, as Bambu Studio does | Local MQTT + FTPS | Local MQTT + FTPS |
-| Bambu Connect private key | Not used, not shipped | Bundled for signing | Used for signing |
+| Signing key | Copied from your own Bambu Studio at setup; none is bundled | Bundled Bambu Connect key | Bambu Connect key |
 | Find and download MakerWorld models | ✔ | | |
 | Slice with your own Bambu Studio presets | ✔ | | |
 | Plate preview and overhang check images | ✔ | | |
 | Camera stills without LAN Only Liveview | ✔ (X1 SD recording) | | |
 | Printer alerts in plain English | ✔ | | |
-| Pause / resume / stop from the assistant | ✔ (LAN mode: direct; cloud mode: through Bambu Studio, Linux) | ✔ | ✔ |
+| Pause / resume / stop from the assistant | ✔ (signed on your own computer in cloud mode) | ✔ | ✔ |
 
-The trade-off is honest: in cloud mode Bambu only accepts pause, resume and stop from its own apps, so this
-server hands those commands to Bambu Studio's own plugin (see [Pause, resume and stop](#pause-resume-and-stop)).
+The trade-off is honest: in cloud mode Bambu accepts pause, resume and stop only when they are signed
+with a Bambu application certificate. This server copies one from your own Bambu Studio at setup and
+signs those commands itself (see [Pause, resume and stop](#pause-resume-and-stop)).
 
 ## Find
 
@@ -81,43 +83,44 @@ while printing, and `camera_snapshot` decodes the newest frame from that file.
 
 ## Pause, resume and stop
 
-In cloud mode a Bambu printer only accepts `pause`, `resume` and `stop` when they carry protection
-that Bambu's networking plugin adds only inside Bambu's signed Studio. A command sent straight from
-this server is refused (`mqtt message verify failed`), even with the correct access code.
+In cloud mode a Bambu printer accepts `pause`, `resume` and `stop` only when they carry a signature
+made with a Bambu application certificate that the printer trusts. A command sent without that
+signature is refused (`mqtt message verify failed`).
 
-The current approach hands those three commands to Bambu Studio's own plugin. A small add-on
-(`scripts/studio-bridge/`) is loaded into a second copy of Bambu Studio, which runs on a hidden
-virtual screen: nothing appears on your desktop, and how you normally start Bambu Studio is not
-changed. The hidden copy is started only when a pause, resume or stop is needed and is closed again
-once the printer is idle. Each tool asks the printer for its new state before it reports the command
-as done.
+Bambu Studio holds such a certificate and key. One setup step copies them from the Bambu Studio
+installed on your computer. The server then signs these three commands itself and sends them
+straight to the printer:
 
-- The first pause, resume or stop after the server starts took 24 to 43 seconds in our tests: the
-  server's helper signs in to Bambu and the hidden copy of Studio has to start. Commands after
-  that took 1 to 5 seconds.
-- The hidden copy needs about 0.9 GB of memory while it runs.
-- It needs Bambu Studio from Flathub, signed in, and `Xvfb`. Build the add-on with
-  `npm run build:bridge`.
-- The add-on accepts only pause, resume, stop and a status request, so nothing else can be sent
-  through it.
-- In LAN mode the commands go straight to the printer and none of this is used.
-- Set `BAMBU_STUDIO_BRIDGE=off` to switch the Bambu Studio route off.
+```bash
+npm run setup:signing
+```
 
-**This is the current approach, and we are actively working on an improved one.** Starting a hidden
-copy of Bambu Studio works around a check in Bambu's plugin; it is not a proper interface for other
-software. We are looking at Bambu's Local Server SDK (which needs Bambu's approval) and at Bambu
-Connect. Neither is verified yet for stopping a print while the printer stays in cloud mode with
-Bambu Handy connected.
+It starts a hidden copy of Bambu Studio once, takes the certificate chain, the revocation list and
+the key from it, and saves them in `~/.bambu-mcp/signing`, readable only by you. The memory image
+it reads is deleted afterwards. No key is bundled with this server, and nothing from that folder
+is printed or sent anywhere else.
+
+- Pause, resume and stop then take about a second, from the first command on.
+- The printer keeps its list of trusted certificates in memory only. The server asks the printer
+  to trust the certificate again whenever it needs to, so this also works after the printer
+  restarts.
+- Each tool confirms the new state with the printer before it reports the command as done.
+- In LAN mode the commands are sent as they are and none of this is needed.
+- The setup runs on Linux with Bambu Studio from Flathub. On other systems, use Bambu Handy,
+  Bambu Studio or the printer screen.
+- Bambu's own routes for other software, Bambu Connect and the Local Server SDK, do not offer
+  pause and stop on Linux yet.
 
 ## Install
 
-Needs Linux, Bambu Studio from Flathub (signed in once), Node 18+, `g++`, `make`, `Xvfb` (for
-pause, resume and stop), `curl`, `ffmpeg` and Python 3 with Pillow.
+Needs Linux, Bambu Studio from Flathub (signed in once), Node 18+, `g++`, `make`, `Xvfb` (for the
+signing setup), `curl`, `ffmpeg` and Python 3 with Pillow and `cryptography`.
 
 ```bash
 git clone https://github.com/abdel-darwish-27/bambu-cloud-mcp.git
 cd bambu-cloud-mcp
-npm install && npm run build && npm run build:agent && npm run build:bridge
+npm install && npm run build && npm run build:agent
+npm run setup:signing                          # once: enables pause, resume and stop in cloud mode
 python3 scripts/export-presets.py --list          # then export your machine/process/filament presets
 ```
 
@@ -147,8 +150,8 @@ Tested on an X1 (firmware 01.12) with Bambu Studio 2.08.02, printer in cloud mod
 
 - Working: `print_file` end to end (upload, start, AMS slot), status and alerts, print history,
   SD card files, slicing, previews, overhang check, camera frames during a print, chamber light,
-  MakerWorld search and download, and pausing, resuming and stopping a print through the hidden
-  Bambu Studio.
+  MakerWorld search and download, and pausing, resuming and stopping a print with commands signed
+  on this computer.
 - Community reports ([#2](https://github.com/abdel-darwish-27/bambu-cloud-mcp/issues/2)): H2S in cloud
   mode works for status, AMS, firmware, history, chamber light and SD files. More reports welcome.
 - Linux only for now. A macOS port is being tested in
@@ -156,11 +159,10 @@ Tested on an X1 (firmware 01.12) with Bambu Studio 2.08.02, printer in cloud mod
 
 ## Limits
 
-- **Pause, resume and stop in cloud mode depend on Bambu Studio.** They use a hidden copy of Bambu
-  Studio on Linux (see [Pause, resume and stop](#pause-resume-and-stop)). The first command after the
-  server starts takes about half a minute (later ones a few seconds), and it needs Studio to be
-  signed in. On other systems,
-  use Bambu Handy, Bambu Studio or the printer screen.
+- **Signing depends on how Bambu's current firmware checks commands.** It was tested on an X1 with
+  firmware 01.12 and Bambu Studio 2.08.02 on Linux. A firmware or Studio update can change it. If
+  pause, resume and stop are refused, update Bambu Studio and run `npm run setup:signing -- --force`;
+  please open an issue if that does not help.
 - Bambu's [third-party integration docs](https://wiki.bambulab.com/en/software/third-party-integration)
   list a Local Server SDK with documented pause and resume support. SDK access requires approval.
   We have not verified that it can stop jobs or control an X1 while the printer stays in cloud mode
@@ -171,8 +173,10 @@ Tested on an X1 (firmware 01.12) with Bambu Studio 2.08.02, printer in cloud mod
 
 ## Credits
 
-Built on [griches/bambu-mcp](https://github.com/griches/bambu-mcp) (MIT). Server code is MIT;
-`agent/` is AGPL-3.0 because it uses a header from [Bambu Studio](https://github.com/bambulab/BambuStudio).
+Built on [griches/bambu-mcp](https://github.com/griches/bambu-mcp) (MIT). Server code is MIT.
+`agent/` and `signing/` are AGPL-3.0: `agent/` uses a header from
+[Bambu Studio](https://github.com/bambulab/BambuStudio), and `signing/` includes tools from
+[ClusterM/open-bamboo-networking](https://github.com/ClusterM/open-bamboo-networking).
 Images show [3DBenchy](https://www.3dbenchy.com/) by Creative Tools (CC BY-ND 4.0) and MakerWorld
 listings by their creators. Not affiliated with Bambu Lab.
 

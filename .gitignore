@@ -6,8 +6,5 @@ dist/
 agent/bambu_agent
 __pycache__/
 
-# built by `npm run build:bridge`
-scripts/studio-bridge/bridge.so
-
 # local planning-tool output
 .hermes/

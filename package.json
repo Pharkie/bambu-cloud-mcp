@@ -14,7 +14,7 @@
     "dev": "tsc --watch",
     "build:agent": "make -C agent",
     "login": "node scripts/makerworld-login.mjs",
-    "build:bridge": "make -C scripts/studio-bridge"
+    "setup:signing": "python3 signing/setup.py"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",

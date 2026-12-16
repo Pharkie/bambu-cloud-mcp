@@ -6,7 +6,7 @@ import { execSync } from "child_process";
 import { tmpdir } from "os";
 import { join } from "path";
 import { unlinkSync, readFileSync } from "fs";
-import { controlPrintViaStudio, prefersStudioRoute, rememberStudioRoute, type ControlCommand } from "../studio-bridge.js";
+import { getSigningMaterial, SETUP_HINT } from "../signing.js";
 
 interface PlateInfo {
   plate: number;
@@ -112,43 +112,20 @@ function buildAmsMapping(
   return mapping;
 }
 
-const VIA_STUDIO = "In cloud mode Bambu only accepts this from its own software, so it is sent through Bambu " +
-  "Studio's plugin. The first such command after the server starts can take about half a minute while a " +
-  "hidden Bambu Studio is started (Linux, Bambu Studio from Flathub); later ones take a few seconds.";
-
-/**
- * Pause / resume / stop one printer: straight to the printer where it is accepted (LAN mode), otherwise
- * through Bambu Studio's plugin. The result is confirmed with the printer before it is reported as done.
- */
-async function controlPrint(fleet: FleetManager, printer: string | undefined, command: ControlCommand) {
+/** Pause, resume and stop share one helper: a clear message when signing has not been set up. */
+async function controlPrint(fleet: FleetManager, printer: string | undefined, command: "pause" | "resume" | "stop") {
   return fleet.executeOnPrinters(printer, async (conn) => {
-    const done = command === "pause" ? "Print paused" : command === "resume" ? "Print resumed" : "Print stopped";
-    let directError = "";
-    if (!prefersStudioRoute(conn.config.id)) {
-      try {
-        if (command === "pause") await conn.mqtt.pausePrint();
-        else if (command === "resume") await conn.mqtt.resumePrint();
-        else await conn.mqtt.stopPrint();
-        return `${done} (sent to the printer).`;
-      } catch (e: any) {
-        directError = `Direct attempt: ${e?.message || e}. `;
-        rememberStudioRoute(conn.config.id);   // refused or unconfirmed: the printer wants Bambu's own software
-      }
-    }
-    if (process.env.BAMBU_STUDIO_BRIDGE === "off") {
-      throw new Error(`${directError}The Bambu Studio route is switched off (BAMBU_STUDIO_BRIDGE=off).`);
-    }
     try {
-      const r = await controlPrintViaStudio(conn, command);
-      if (!r.confirmed) {
-        return `${directError}The ${command} command was sent through Bambu Studio's plugin, but the printer still reports ` +
-          `"${r.state ?? "an unknown state"}". Check the printer screen or Bambu Handy before retrying.`;
-      }
-      const startedNote = r.startedStudio ? ` A hidden Bambu Studio was started for this, which took ${Math.round(r.waitedMs / 1000)} seconds.` : "";
-      return `${done} (sent through Bambu Studio's plugin).${startedNote}`;
+      if (command === "pause") await conn.mqtt.pausePrint();
+      else if (command === "resume") await conn.mqtt.resumePrint();
+      else await conn.mqtt.stopPrint();
     } catch (e: any) {
-      throw new Error(`${directError}${e?.message || e}`);
+      if (!getSigningMaterial() && /verif|rejected|blocked|refused/i.test(String(e?.message || ""))) {
+        throw new Error(`${String(e?.message || e).replace(/[.!\s]+$/, "")}. ${SETUP_HINT}`);
+      }
+      throw e;
     }
+    return command === "pause" ? "Print paused." : command === "resume" ? "Print resumed." : "Print stopped.";
   });
 }
 
@@ -158,7 +135,7 @@ export function registerPrintControlTools(
 ): void {
   server.tool(
     "pause_print",
-    "Pause the current print on a printer (or all printers). Sent directly in LAN mode. " + VIA_STUDIO,
+    "Pause the current print on a printer (or all printers). In cloud mode it needs `npm run setup:signing` to have been run once on this computer; in LAN mode it is sent as it is.",
     {
       printer: z
         .string()
@@ -170,7 +147,7 @@ export function registerPrintControlTools(
 
   server.tool(
     "resume_print",
-    "Resume a paused print on a printer (or all printers). Sent directly in LAN mode. " + VIA_STUDIO,
+    "Resume a paused print on a printer (or all printers). In cloud mode it needs `npm run setup:signing` to have been run once on this computer; in LAN mode it is sent as it is.",
     {
       printer: z
         .string()
@@ -182,7 +159,7 @@ export function registerPrintControlTools(
 
   server.tool(
     "stop_print",
-    "Stop/cancel the current print on a printer (or all printers). WARNING: This cannot be undone. Sent directly in LAN mode. " + VIA_STUDIO,
+    "Stop/cancel the current print on a printer (or all printers). WARNING: This cannot be undone. In cloud mode it needs `npm run setup:signing` to have been run once on this computer; in LAN mode it is sent as it is.",
     {
       printer: z
         .string()

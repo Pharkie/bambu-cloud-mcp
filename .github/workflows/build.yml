@@ -11,5 +11,10 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: make -C agent
-      - run: npm run build:bridge
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install cryptography
+      - run: python3 signing/open-bamboo-networking/fetch_slicer_credentials.py --self-test
+      - run: python3 -m py_compile signing/setup.py signing/open-bamboo-networking/*.py
       - run: python3 -m py_compile scripts/*.py
