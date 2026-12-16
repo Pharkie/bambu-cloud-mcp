@@ -14,7 +14,8 @@ import {
 function makeCertificate(dir, name) {
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
     '-keyout', path.join(dir, `${name}.key`), '-out', path.join(dir, `${name}.crt`),
-    '-subj', '/O=Example/CN=example.test', '-set_serial', '0x0123ABCDEF456078'], { stdio: 'ignore' });
+    '-subj', '/O=Example/CN=example.test', '-set_serial', name === 'other' ? '0x00123456' : '0x0123ABCDEF456078'],
+    { stdio: 'ignore' });
   return {
     keyPem: fs.readFileSync(path.join(dir, `${name}.key`), 'utf8'),
     certPem: fs.readFileSync(path.join(dir, `${name}.crt`), 'utf8'),
@@ -28,7 +29,9 @@ const material = { keyPem: good.keyPem, chainPem: good.certPem, crlPem: 'not nee
 
 test('the certificate id is the serial number followed by the issuer', () => {
   // the issuer's parts are joined with commas, in the order the certificate holds them
-  assert.equal(material.certId, '0123abcdef456078O=Example,CN=example.test');
+  // the parts of the issuer are listed last to first, the way the printer and the recovery tool do
+  assert.equal(material.certId, '0123abcdef456078CN=example.test,O=Example');
+  assert.equal(certificateId(other.certPem), '123456CN=example.test,O=Example');
   assert.equal(certificateId(firstCertificate(good.certPem + good.certPem)), material.certId);
   assert.throws(() => firstCertificate('not a certificate'), /no certificate/);
 });
@@ -74,7 +77,11 @@ test('signing material is loaded only when the files are complete and belong tog
   write('key.pem', good.keyPem);
   write('chain.pem', good.certPem);
   write('crl.pem', '-----BEGIN X509 CRL-----\nMIIB\n-----END X509 CRL-----\n');
-  assert.equal(loadSigningMaterial(store)?.certId, material.certId);
+  assert.equal(loadSigningMaterial(store)?.certId, material.certId, 'without a stored id the certificate gives it');
+  write('cert_id.txt', 'stored-by-the-setup-tool\n');
+  assert.equal(loadSigningMaterial(store)?.certId, 'stored-by-the-setup-tool', 'the id written by the setup is preferred');
+  write('cert_id.txt', '\n');
+  assert.equal(loadSigningMaterial(store)?.certId, material.certId, 'an empty stored id falls back to the certificate');
   write('key.pem', other.keyPem);
   assert.equal(loadSigningMaterial(store), null, 'the key does not match the certificate');
   write('key.pem', good.keyPem);

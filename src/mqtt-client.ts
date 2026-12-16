@@ -23,6 +23,7 @@ export class BambuMQTTClient {
   private lastStatusTime: number = 0;
   private signedSequenceId: number = firstSignedSequenceId();
   private signingTrustInstalled = false;
+  private signingTrustChecked = false;
 
   constructor(config: MQTTConfig) {
     this.config = config;
@@ -257,19 +258,22 @@ export class BambuMQTTClient {
 
   /**
    * Ask the printer to trust our certificate chain. The printer keeps that list in memory only,
-   * so it has to be asked again after the printer restarts.
+   * so it has to be asked again after the printer restarts. A printer that does not check
+   * signatures may not answer at all; that is not treated as an error here, because the command
+   * that follows is what shows whether the printer takes the signature.
    */
-  async installSigningTrust(): Promise<void> {
+  async installSigningTrust(again = false): Promise<void> {
     const material = getSigningMaterial();
-    if (!material || this.signingTrustInstalled) return;
+    if (!material || (!again && (this.signingTrustInstalled || this.signingTrustChecked))) return;
+    this.signingTrustChecked = true;
     const sequenceId = String(25000 + Math.floor(Math.random() * 4999));
     const payload = JSON.stringify({ security: trustInstallBody(material, sequenceId) });
-    const reply = await this.publishAndAwait("security", sequenceId, payload, true, "security.app_cert_install", 15000);
-    if (!reply || String(reply.result).toUpperCase() !== "SUCCESS") {
-      throw new Error(`The printer did not accept the signing certificate (${reply?.result || "no answer"}${reply?.reason ? `: ${reply.reason}` : ""}). ` +
-        "Restart the printer and try again.");
+    try {
+      const reply = await this.publishAndAwait("security", sequenceId, payload, true, "security.app_cert_install", 8000);
+      this.signingTrustInstalled = !!reply && String(reply.result).toUpperCase() === "SUCCESS";
+    } catch {
+      this.signingTrustInstalled = false;
     }
-    this.signingTrustInstalled = true;
   }
 
   // === Status ===
@@ -298,6 +302,15 @@ export class BambuMQTTClient {
 
   // === Print Control ===
 
+  /** The printer's alerts that mean a command was refused for lack of a valid signature. */
+  private verificationAlerts(): string[] {
+    const st: any = this.getCachedStatus();
+    const hms: any[] = Array.isArray(st?.hms) ? st.hms : [];
+    return hms
+      .filter((h) => Number(h.attr) === 0x05000500 && Number(h.code) === 0x00010007)
+      .map((h) => `${h.attr}:${h.code}`);
+  }
+
   /** True when the printer turned a command down because of its signature. */
   private signatureRefused(reply: any): boolean {
     const result = String(reply?.result || "").toLowerCase();
@@ -307,18 +320,22 @@ export class BambuMQTTClient {
 
   /**
    * Pause, resume and stop: signed when this computer is set up for signing, which is what a
-   * printer in cloud mode needs. A printer that does not take the signature gets the plain command.
+   * printer in cloud mode needs. A printer that does not take the signature gets the plain
+   * command in the end, so a printer that never needed signatures still works.
    */
   private async sendControlCommand(command: string): Promise<any> {
-    if (getSigningMaterial()) {
-      await this.installSigningTrust();
-      let signed = await this.sendSignedCommand(command, { param: "" });     // Bambu Studio always sends param ""
-      if (this.signatureRefused(signed)) {
-        // The printer may have restarted since the certificate was installed: install it again, once.
-        this.signingTrustInstalled = false;
-        await this.installSigningTrust();
-        signed = await this.sendSignedCommand(command, { param: "" });
-      }
+    const material = getSigningMaterial();
+    if (!material) return this.sendCommand(command, { param: "" });
+    const [type, cmd] = command.split(".");
+    const plain = () => {
+      const sequenceId = this.nextSeqId();
+      return this.publishAndAwait(type, sequenceId,
+        JSON.stringify({ [type]: { sequence_id: sequenceId, command: cmd, param: "" } }), true, command);
+    };
+    let refusal: any = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await this.installSigningTrust(attempt > 0);      // the printer may have restarted: ask again, once
+      const signed = await this.sendSignedCommand(command, { param: "" });   // Bambu Studio always sends param ""
       if (!this.signatureRefused(signed)) {
         const result = String(signed?.result || "").toLowerCase();
         if (result === "fail" || result === "failed") {
@@ -326,13 +343,14 @@ export class BambuMQTTClient {
         }
         return signed;
       }
-      // A printer that does not take the signature gets the plain command, sent to it directly.
-      const [type, cmd] = command.split(".");
-      const sequenceId = this.nextSeqId();
-      return this.publishAndAwait(type, sequenceId,
-        JSON.stringify({ [type]: { sequence_id: sequenceId, command: cmd, param: "" } }), true, command);
+      refusal = signed;
     }
-    return this.sendCommand(command, { param: "" });
+    const sent = await plain();
+    if (this.signatureRefused(sent)) {
+      throw new Error(`The printer refused the signature on '${command}' (${refusal?.reason || sent?.reason || "mqtt message verify failed"}). ` +
+        "Update Bambu Studio, run `npm run setup:signing -- --force`, and restart the printer.");
+    }
+    return sent;
   }
 
   /**
@@ -340,6 +358,8 @@ export class BambuMQTTClient {
    * accepted and still not carried out, so "sent" alone is not success.
    */
   private async controlAndConfirm(command: string, ok: (state: string) => boolean, label: string): Promise<any> {
+    // An alert that was already there does not say anything about this command.
+    const alertsBefore = new Set(this.verificationAlerts());
     const sent = await this.sendControlCommand(command);
     const deadline = Date.now() + 25000;
     let state = (this.getCachedStatus() as any)?.gcode_state;
@@ -350,8 +370,7 @@ export class BambuMQTTClient {
         const st: any = tick % 3 === 0 ? await this.requestStatus() : this.getCachedStatus();
         state = st?.gcode_state ?? state;
         if (state && ok(state)) return { ...sent, confirmed: true, gcode_state: state };
-        const hms: any[] = Array.isArray(st?.hms) ? st.hms : [];
-        if (hms.some((h) => Number(h.attr) === 0x05000500 && Number(h.code) === 0x00010007)) {
+        if (this.verificationAlerts().some((alert) => !alertsBefore.has(alert))) {
           throw new Error(`The printer refused '${label}' (MQTT command verification failed, HMS 0500_0500_0001_0007). ` +
             (getSigningMaterial() ? "Check that Bambu Studio is up to date, then run `npm run setup:signing -- --force`." : "Use the printer screen or Bambu Handy for this one."));
         }

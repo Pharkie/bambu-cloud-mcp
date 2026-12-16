@@ -37,12 +37,17 @@ export function firstCertificate(chainPem: string): string {
   return chainPem.slice(0, end + END_CERTIFICATE.length) + "\n";
 }
 
-/** The certificate's serial number (lower-case hex, no separators) followed by its issuer. */
+/**
+ * The certificate's serial number (lower-case hex) followed by its issuer, in the form Bambu's
+ * printer expects. The printer takes the issuer's parts last to first, as RFC 4514 does, while
+ * Node lists them in the order the certificate stores them.
+ */
 export function certificateId(leafPem: string): string {
   const cert = new crypto.X509Certificate(leafPem);
-  // Node lists the parts of the issuer one per line; Bambu's form joins them with commas.
-  const issuer = cert.issuer.replace(/\r/g, "").split("\n").map((part) => part.trim()).filter(Boolean).join(",");
-  return cert.serialNumber.toLowerCase().replace(/:/g, "") + issuer;
+  let serial = cert.serialNumber.toLowerCase().replace(/:/g, "").replace(/^0+(?=.)/, "");
+  if (serial.length % 2) serial = "0" + serial;
+  const parts = cert.issuer.replace(/\r/g, "").split("\n").map((part) => part.trim()).filter(Boolean);
+  return serial + parts.reverse().join(",");
 }
 
 /** The exact bytes the signature covers. */
@@ -87,11 +92,16 @@ export function loadSigningMaterial(directory: string = signingDirectory()): Sig
   try {
     const read = (name: string) => fs.readFileSync(path.join(directory, name), "utf8");
     material = { keyPem: read("key.pem"), chainPem: read("chain.pem"), crlPem: read("crl.pem"), certId: "" };
-  } catch {
-    return null;
-  }
-  try {
-    material.certId = certificateId(firstCertificate(material.chainPem));
+    // The setup wrote the id next to the key; prefer it, as it comes from the same tool that
+    // recovered the certificate. The computed form is the fallback.
+    const computed = certificateId(firstCertificate(material.chainPem));
+    let stored = "";
+    try {
+      stored = read("cert_id.txt").trim();
+    } catch {
+      // older setups did not store the id: the certificate gives it
+    }
+    material.certId = stored || computed;
   } catch {
     return null;
   }

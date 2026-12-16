@@ -72,7 +72,9 @@ def start(processes: list, command: list[str], env: dict | None = None) -> subpr
     return proc
 
 
-def studio_pid(display: str) -> int | None:
+def studio_pids(display: str) -> list[int]:
+    """Bambu Studio itself runs in the Flatpak sandbox, not as the process that was started."""
+    pids: list[int] = []
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
@@ -80,10 +82,10 @@ def studio_pid(display: str) -> int | None:
             if not Path(f"/proc/{entry}/comm").read_text().startswith("bambustu"):
                 continue
             if f"DISPLAY={display}".encode() in Path(f"/proc/{entry}/environ").read_bytes():
-                return int(entry)
+                pids.append(int(entry))
         except OSError:
             continue
-    return None
+    return pids
 
 
 def save_memory_image(pid: int, out: Path) -> int:
@@ -113,14 +115,39 @@ def save_memory_image(pid: int, out: Path) -> int:
     return total
 
 
-def stop(processes: list) -> None:
+def stop(processes: list, pids: list[int]) -> None:
+    """End everything this script started, Bambu Studio included.
+
+    Studio holds the printer's only connection slot while it runs, so it must not outlive the
+    setup even when the Flatpak launcher does not pass the signal on.
+    """
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
     for proc in reversed(processes):
         if proc.poll() is None:
             proc.terminate()
+
+    def running() -> bool:
+        for pid in pids:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            return True
+        return any(proc.poll() is None for proc in processes)
+
     for _ in range(40):
-        if all(proc.poll() is not None for proc in processes):
+        if not running():
             return
         time.sleep(0.25)
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
     for proc in processes:
         if proc.poll() is None:
             proc.kill()
@@ -147,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     TARGET.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     work = Path(tempfile.mkdtemp(prefix=".setup-", dir=TARGET.parent))    # private: mode 0700
     processes: list[subprocess.Popen] = []
+    pids: list[int] = []
     try:
         start(processes, ["Xvfb", display, "-screen", "0", "1280x1024x24", "-nolisten", "tcp"])
         for _ in range(40):
@@ -157,14 +185,14 @@ def main(argv: list[str] | None = None) -> int:
               env={**os.environ, "DISPLAY": display})
         print("Hidden Bambu Studio started; waiting for it to fetch its certificate...")
         time.sleep(WAIT_SECONDS)
-        pid = studio_pid(display)
-        if pid is None:
+        pids = studio_pids(display)
+        if not pids:
             print("Bambu Studio did not start. Is it installed from Flathub?")
             return 1
         image = work / "studio.bin"
-        size = save_memory_image(pid, image)
+        size = save_memory_image(pids[0], image)
         print(f"Saved a {size // 1024 // 1024} MB memory image; recovering the key...")
-        stop(processes)                                     # Studio is not needed from here on
+        stop(processes, pids)                               # Studio is not needed from here on
 
         out = work / "out"
         result = subprocess.run([sys.executable, str(EXTRACTOR), str(image), "--out-dir", str(out)],
@@ -185,14 +213,26 @@ def main(argv: list[str] | None = None) -> int:
         for src, dst in needed.items():
             shutil.copyfile(out / src, staging / dst)
             os.chmod(staging / dst, 0o600)
+        # Swap the new folder in without a moment in between: keep the old one until the new one is in place.
+        backup: Path | None = None
         if TARGET.exists():
-            shutil.rmtree(TARGET)
-        staging.rename(TARGET)
+            backup = TARGET.with_name(TARGET.name + ".previous")
+            if backup.exists():
+                shutil.rmtree(backup)
+            TARGET.rename(backup)
+        try:
+            staging.rename(TARGET)
+        except OSError:
+            if backup is not None:
+                backup.rename(TARGET)
+            raise
+        if backup is not None:
+            shutil.rmtree(backup, ignore_errors=True)
         print(f"Done. The signing key, certificate chain and revocation list are saved in {TARGET},")
         print("readable only by you. Restart the MCP server to use them.")
         return 0
     finally:
-        stop(processes)
+        stop(processes, pids)
         shutil.rmtree(work, ignore_errors=True)             # removes the memory image
 
 

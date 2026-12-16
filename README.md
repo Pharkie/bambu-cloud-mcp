@@ -105,7 +105,7 @@ is printed or sent anywhere else.
   to trust the certificate again whenever it needs to, so this also works after the printer
   restarts.
 - Each tool confirms the new state with the printer before it reports the command as done.
-- In LAN mode the commands are sent as they are and none of this is needed.
+- In LAN mode none of this is needed: the commands work without the setup.
 - The setup runs on Linux with Bambu Studio from Flathub. On other systems, use Bambu Handy,
   Bambu Studio or the printer screen.
 - Bambu's own routes for other software, Bambu Connect and the Local Server SDK, do not offer

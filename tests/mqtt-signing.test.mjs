@@ -28,6 +28,7 @@ function printerWith(scriptedReplies, stateAfterCommand) {
     const reply = scriptedReplies.shift();
     if (reply === undefined) throw new Error(`unexpected request ${label}`);
     if (label.startsWith('print.')) answered++;
+    if (reply instanceof Error) throw reply;                // the printer did not answer in time
     return reply;
   };
   client.requestStatus = async () => state();
@@ -72,16 +73,54 @@ test('an accepted command that the printer cannot carry out is reported at once'
   assert.equal(calls.length, 2);
 });
 
-test('a printer that keeps refusing the signature does not get the command without it', async () => {
+test('a printer that keeps refusing the signature gets a clear answer at once', async () => {
   const refused = { result: 'failed', reason: 'mqtt message verify failed', err_code: 84033545 };
-  const { client, calls } = printerWith([{ result: 'SUCCESS' }, refused, { result: 'SUCCESS' }, refused, { result: 'failed', err_code: 84033545 }], 'RUNNING');
-  // after the retry the plain command is tried; the printer refuses that too
-  const verificationAlert = [{ attr: 0x05000500, code: 0x00010007 }];
-  client.getCachedStatus = () => ({ gcode_state: 'RUNNING', hms: verificationAlert });
-  client.requestStatus = async () => ({ gcode_state: 'RUNNING', hms: verificationAlert });
-  await assert.rejects(client.pausePrint(), /The printer refused 'pause'/);
+  const { client, calls } = printerWith([{ result: 'SUCCESS' }, refused, { result: 'SUCCESS' }, refused, refused], 'RUNNING');
+  const started = Date.now();
+  await assert.rejects(client.pausePrint(), /The printer refused the signature on 'print.pause' \(mqtt message verify failed\)/);
+  assert.ok(Date.now() - started < 5000, 'no waiting for a state that will not change');
   assert.deepEqual(calls.map((c) => c.label), ['security.app_cert_install', 'print.pause', 'security.app_cert_install', 'print.pause', 'print.pause']);
   assert.equal(calls[4].payload.includes('header'), false, 'the last attempt is the plain command');
+});
+
+test('a printer that does not take the trust message is still sent the signed command', async () => {
+  const { client, calls } = printerWith([{ result: 'FAIL', reason: 'not supported' }, { result: 'SUCCESS', err_code: 0 }], 'PAUSE');
+  const result = await client.pausePrint();
+  assert.equal(result.confirmed, true);
+  assert.deepEqual(calls.map((c) => c.label), ['security.app_cert_install', 'print.pause']);
+});
+
+test('a printer that ignores the trust message is not asked again for every command', async () => {
+  const { client, calls } = printerWith([new Error('timed out'), { result: 'SUCCESS', err_code: 0 }, { result: 'SUCCESS', err_code: 0 }], 'PAUSE');
+  await client.pausePrint();
+  await client.pausePrint();
+  assert.deepEqual(calls.map((c) => c.label), ['security.app_cert_install', 'print.pause', 'print.pause']);
+});
+
+test('a printer that wants neither the trust message nor a signature gets the plain command', async () => {
+  const refused = { result: 'failed', reason: 'mqtt message verify failed', err_code: 84033545 };
+  const { client, calls } = printerWith([{ result: 'FAIL' }, refused, { result: 'FAIL' }, refused, { result: 'SUCCESS', err_code: 0 }], 'PAUSE');
+  const result = await client.pausePrint();
+  assert.equal(result.confirmed, true);
+  assert.equal(calls[4].payload.includes('header'), false, 'the accepted command is the plain one');
+});
+
+test('an alert left by an earlier attempt is not blamed on a command that worked', async () => {
+  const oldAlert = [{ attr: 0x05000500, code: 0x00010007 }];
+  const { client } = printerWith([{ result: 'SUCCESS' }, { result: 'SUCCESS', err_code: 0 }], 'PAUSE');
+  const original = client.getCachedStatus.bind(client);
+  client.getCachedStatus = () => ({ ...original(), hms: oldAlert });
+  client.requestStatus = async () => ({ ...original(), hms: oldAlert });
+  const result = await client.pausePrint();
+  assert.equal(result.confirmed, true);
+});
+
+test('a new verification alert is still reported as a refusal', async () => {
+  const { client, calls } = printerWith([{ result: 'SUCCESS' }, { result: 'SUCCESS', err_code: 0 }], 'RUNNING');
+  const original = client.getCachedStatus.bind(client);
+  client.getCachedStatus = () => ({ ...original(), hms: calls.length >= 2 ? [{ attr: 0x05000500, code: 0x00010007 }] : [] });
+  client.requestStatus = async () => client.getCachedStatus();
+  await assert.rejects(client.pausePrint(), /The printer refused 'pause'/);
 });
 
 test.after(() => fs.rmSync(store, { recursive: true, force: true }));

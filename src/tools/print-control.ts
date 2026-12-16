@@ -135,7 +135,7 @@ export function registerPrintControlTools(
 ): void {
   server.tool(
     "pause_print",
-    "Pause the current print on a printer (or all printers). In cloud mode it needs `npm run setup:signing` to have been run once on this computer; in LAN mode it is sent as it is.",
+    "Pause the current print on a printer (or all printers). It needs `npm run setup:signing` to have been run once on this computer in cloud mode; in LAN mode it works without it.",
     {
       printer: z
         .string()
@@ -147,7 +147,7 @@ export function registerPrintControlTools(
 
   server.tool(
     "resume_print",
-    "Resume a paused print on a printer (or all printers). In cloud mode it needs `npm run setup:signing` to have been run once on this computer; in LAN mode it is sent as it is.",
+    "Resume a paused print on a printer (or all printers). It needs `npm run setup:signing` to have been run once on this computer in cloud mode; in LAN mode it works without it.",
     {
       printer: z
         .string()
@@ -159,7 +159,7 @@ export function registerPrintControlTools(
 
   server.tool(
     "stop_print",
-    "Stop/cancel the current print on a printer (or all printers). WARNING: This cannot be undone. In cloud mode it needs `npm run setup:signing` to have been run once on this computer; in LAN mode it is sent as it is.",
+    "Stop/cancel the current print on a printer (or all printers). WARNING: This cannot be undone. It needs `npm run setup:signing` to have been run once on this computer in cloud mode; in LAN mode it works without it.",
     {
       printer: z
         .string()
