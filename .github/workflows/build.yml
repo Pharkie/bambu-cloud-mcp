@@ -11,4 +11,5 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: make -C agent
+      - run: npm run build:bridge
       - run: python3 -m py_compile scripts/*.py

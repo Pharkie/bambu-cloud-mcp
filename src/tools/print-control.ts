@@ -6,6 +6,7 @@ import { execSync } from "child_process";
 import { tmpdir } from "os";
 import { join } from "path";
 import { unlinkSync, readFileSync } from "fs";
+import { controlPrintViaStudio, prefersStudioRoute, rememberStudioRoute, type ControlCommand } from "../studio-bridge.js";
 
 interface PlateInfo {
   plate: number;
@@ -111,59 +112,84 @@ function buildAmsMapping(
   return mapping;
 }
 
+const VIA_STUDIO = "In cloud mode Bambu only accepts this from its own software, so it is sent through Bambu " +
+  "Studio's plugin. The first such command after the server starts can take about half a minute while a " +
+  "hidden Bambu Studio is started (Linux, Bambu Studio from Flathub); later ones take a few seconds.";
+
+/**
+ * Pause / resume / stop one printer: straight to the printer where it is accepted (LAN mode), otherwise
+ * through Bambu Studio's plugin. The result is confirmed with the printer before it is reported as done.
+ */
+async function controlPrint(fleet: FleetManager, printer: string | undefined, command: ControlCommand) {
+  return fleet.executeOnPrinters(printer, async (conn) => {
+    const done = command === "pause" ? "Print paused" : command === "resume" ? "Print resumed" : "Print stopped";
+    let directError = "";
+    if (!prefersStudioRoute(conn.config.id)) {
+      try {
+        if (command === "pause") await conn.mqtt.pausePrint();
+        else if (command === "resume") await conn.mqtt.resumePrint();
+        else await conn.mqtt.stopPrint();
+        return `${done} (sent to the printer).`;
+      } catch (e: any) {
+        directError = `Direct attempt: ${e?.message || e}. `;
+        rememberStudioRoute(conn.config.id);   // refused or unconfirmed: the printer wants Bambu's own software
+      }
+    }
+    if (process.env.BAMBU_STUDIO_BRIDGE === "off") {
+      throw new Error(`${directError}The Bambu Studio route is switched off (BAMBU_STUDIO_BRIDGE=off).`);
+    }
+    try {
+      const r = await controlPrintViaStudio(conn, command);
+      if (!r.confirmed) {
+        return `${directError}The ${command} command was sent through Bambu Studio's plugin, but the printer still reports ` +
+          `"${r.state ?? "an unknown state"}". Check the printer screen or Bambu Handy before retrying.`;
+      }
+      const startedNote = r.startedStudio ? ` A hidden Bambu Studio was started for this, which took ${Math.round(r.waitedMs / 1000)} seconds.` : "";
+      return `${done} (sent through Bambu Studio's plugin).${startedNote}`;
+    } catch (e: any) {
+      throw new Error(`${directError}${e?.message || e}`);
+    }
+  });
+}
+
 export function registerPrintControlTools(
   server: McpServer,
   fleet: FleetManager,
 ): void {
   server.tool(
     "pause_print",
-    "Pause the current print on a printer (or all printers). Needs the printer in LAN-only + Developer Mode: in cloud mode Bambu only accepts this command from its own apps.",
+    "Pause the current print on a printer (or all printers). Sent directly in LAN mode. " + VIA_STUDIO,
     {
       printer: z
         .string()
         .optional()
         .describe("Printer ID, 'all', or omit for single printer"),
     },
-    async ({ printer }) => {
-      return fleet.executeOnPrinters(printer, async (conn) => {
-        await conn.mqtt.pausePrint();
-        return "Print paused.";
-      });
-    },
+    async ({ printer }) => controlPrint(fleet, printer, "pause"),
   );
 
   server.tool(
     "resume_print",
-    "Resume a paused print on a printer (or all printers). Needs the printer in LAN-only + Developer Mode: in cloud mode Bambu only accepts this command from its own apps.",
+    "Resume a paused print on a printer (or all printers). Sent directly in LAN mode. " + VIA_STUDIO,
     {
       printer: z
         .string()
         .optional()
         .describe("Printer ID, 'all', or omit for single printer"),
     },
-    async ({ printer }) => {
-      return fleet.executeOnPrinters(printer, async (conn) => {
-        await conn.mqtt.resumePrint();
-        return "Print resumed.";
-      });
-    },
+    async ({ printer }) => controlPrint(fleet, printer, "resume"),
   );
 
   server.tool(
     "stop_print",
-    "Stop/cancel the current print on a printer (or all printers). WARNING: This cannot be undone. Needs the printer in LAN-only + Developer Mode: in cloud mode Bambu only accepts this command from its own apps.",
+    "Stop/cancel the current print on a printer (or all printers). WARNING: This cannot be undone. Sent directly in LAN mode. " + VIA_STUDIO,
     {
       printer: z
         .string()
         .optional()
         .describe("Printer ID, 'all', or omit for single printer"),
     },
-    async ({ printer }) => {
-      return fleet.executeOnPrinters(printer, async (conn) => {
-        await conn.mqtt.stopPrint();
-        return "Print stopped.";
-      });
-    },
+    async ({ printer }) => controlPrint(fleet, printer, "stop"),
   );
 
   server.tool(
