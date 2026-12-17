@@ -21,6 +21,7 @@ export class BambuMQTTClient {
   private connected: boolean = false;
   private lastStatus: PrinterStatus = {};
   private lastStatusTime: number = 0;
+  private inspectionStatus: PrinterStatus | null = null;
   private lastAmsTime = 0;
   private signedSequenceId: number = firstSignedSequenceId();
   private signingTrustInstalled = false;
@@ -93,6 +94,13 @@ export class BambuMQTTClient {
           const data = JSON.parse(payload.toString());
           const status = data.print || data.mc_print;
           if (status) {
+            if (typeof status.gcode_state === "string" && !["IDLE", "FINISH"].includes(status.gcode_state)) this.inspectionStatus = null;
+            if (data.print === status && status.command === "push_status" &&
+                typeof status.gcode_state === "string" && Number.isInteger(status.home_flag) &&
+                Number.isFinite(status.print_error) && Number.isFinite(status.nozzle_target_temper) &&
+                Number.isFinite(status.bed_target_temper)) {
+              this.inspectionStatus = { ...status, _cached_at: new Date().toISOString() };
+            }
             this.lastStatus = { ...this.lastStatus, ...status };
             this.lastStatusTime = Date.now();
             if (status.ams !== undefined) this.lastAmsTime = Array.isArray(status.ams?.ams) ? this.lastStatusTime : 0;
@@ -115,6 +123,7 @@ export class BambuMQTTClient {
 
       this.client.on("close", () => {
         this.connected = false;
+        this.inspectionStatus = null;
         if (!settled) {
           settled = true;
           clearTimeout(overallTimeout);
@@ -285,6 +294,14 @@ export class BambuMQTTClient {
     await this.sendCommand("pushing.pushall", {}, false);
     await new Promise((r) => setTimeout(r, 2000));
     return this.getCachedStatus();
+  }
+
+  /** Never certify homing from fields merged across separate MQTT messages. */
+  async requestInspectionStatus(): Promise<PrinterStatus | null> {
+    const started = Date.now();
+    await this.requestStatus();
+    const status = this.inspectionStatus;
+    return this.connected && status?._cached_at && Date.parse(status._cached_at) > started ? status : null;
   }
 
   getCachedStatus(): PrinterStatus {

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 252" role="img" aria-labelledby="title desc">
+  <title id="title">Live bed inspection</title>
+  <desc id="desc">Read-only inspection starts with a fresh camera frame. The experimental supervised workflow can home Z if needed, verify the printer state, and take a new frame. Incomplete views remain unknown.</desc>
+  <rect x="1" y="1" width="758" height="250" rx="20" fill="#141c27" stroke="#34465b"/>
+  <g font-family="system-ui, sans-serif">
+    <text x="28" y="42" font-size="25" font-weight="700" fill="#f6f8fd">Live bed inspection</text>
+    <text x="28" y="68" font-size="15" fill="#c6d6e9">X1 · Bambu Cloud stays on</text>
+    <g fill="#202d3c" stroke="#405670">
+      <rect x="28" y="91" width="218" height="96" rx="12"/>
+      <rect x="271" y="91" width="218" height="96" rx="12"/>
+      <rect x="514" y="91" width="218" height="96" rx="12"/>
+    </g>
+    <g fill="#77e4b5" font-size="14" font-weight="700">
+      <text x="44" y="117">01 · LOOK</text><text x="287" y="117">02 · HOME IF NEEDED</text><text x="530" y="117">03 · LOOK AGAIN</text>
+    </g>
+    <g fill="#f6f8fd" font-size="17">
+      <text x="44" y="145">Fresh camera frame</text><text x="287" y="145">Supervised and opt-in</text><text x="530" y="145">New live evidence</text>
+    </g>
+    <g fill="#c6d6e9" font-size="14">
+      <text x="44" y="169">No SD card replay</text><text x="287" y="169">Verify Z from printer status</text><text x="530" y="169">Hidden plate stays unknown</text>
+    </g>
+    <text x="28" y="222" fill="#ffda95" font-size="15">Experimental motion path · No print is started</text>
+  </g>
+</svg>

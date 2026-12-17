@@ -67,11 +67,33 @@ These checks and recipes support single-filament plates. They never upload or st
 | --- | --- |
 | Models | `makerworld_search`, `makerworld_model`, `makerworld_download`, `analyze_model` |
 | Slicing and printing | `slice_for_print`, `preview_plate`, `print_file`; `start_print` and `start_prints` for SD files in LAN mode |
-| Monitoring | `get_status`, `get_version`, `print_history`, `camera_snapshot` |
+| Monitoring | `get_status`, `get_version`, `print_history`, `camera_snapshot`, `check_bed_clear`, `bed_inspection_capabilities` |
 | Control | `pause_print`, `resume_print`, `stop_print`, `set_light`; additional hardware, AMS and G-code controls in LAN mode |
 | Files and fleet | `list_files`, `upload_file`, `download_file`, `delete_file`, `list_printers`, `add_printer`, `remove_printer`, `reconnect_printer` |
 
 </details>
+
+## Live bed inspection
+
+Use `bed_inspection_capabilities` to distinguish Y-moving beds from Z-moving platforms and see whether an inspection adapter is configured. See the [model-by-model compatibility matrix](docs/bed-inspection-compatibility.md) for evidence and limits. Model recognition does not enable motion automatically.
+
+<img src="docs/bed-inspection.svg" alt="Live bed inspection: verify or home Z under supervision, capture a fresh frame, and leave clearance unknown if the plate is hidden." width="760">
+
+<img src="docs/bed-inspection-live.jpg" alt="Real check_bed_clear output from an X1 in cloud mode: a live chamber frame with the toolhead hiding part of the plate" width="480">
+
+*Real `check_bed_clear` output from an X1 in cloud mode. The frame is live, but the toolhead hides the back of the plate, so the result stays `unknown`.*
+
+`check_bed_clear` requests a live camera frame for a vision-capable client. It never uses SD recordings, moves the bed, changes settings, or starts a print. If live capture is unavailable or the image does not show the whole plate clearly, check the plate in person. Even with a live frame, the tool itself does not declare the plate clear or authorize a print. Cloud-mode printers that only expose saved recordings to the MCP will report `unknown`; `camera_snapshot` can still show those recordings for monitoring.
+
+For a local live-camera adapter, set `BAMBU_STUDIO_CAMERA_CAPTURE` to a trusted executable’s absolute path and `BAMBU_STUDIO_CAMERA_PRINTER` to the exact printer ID from `list_printers`. The MCP gives that executable one argument: a private output path for a newly captured JPEG. It must exit successfully within 12 seconds only when it has a fresh frame for that specific printer. On failures or when the stream is paused, frozen, or unavailable, it must exit nonzero rather than return a cached image. The capture executable is optional and not installed by the MCP.
+
+**Experimental: supervised home and inspect on X1.** `home_and_inspect_bed` uses a separately configured Studio adapter to request native homing if Z is not referenced. It verifies Z from a fresh printer report, then takes a new live frame. If Z already reports homed, it takes the frame without requesting motion. No additional upward jog is issued. This is not an unattended pre-print check.
+
+Set `BAMBU_STUDIO_HOME_INSPECT` to the absolute path of a trusted adapter for the same printer. It receives the printer ID and must verify the selected printer, local operator authorization and safe conditions at dispatch. The operator must be present, keep the chamber clear, and not start another job from Studio, Handy or the printer during inspection. Call with `operator_confirmed_safe_to_home: true` only after explicit confirmation for that attempt. The adapter prints `HOME_REQUESTED` only after submitting native homing, not just opening a dialog. An unverified request blocks further home attempts in the same MCP session until the operator inspects the printer and resets the session. The MCP does not ship a motion adapter.
+
+Missing, ambiguous, or zero-valued axis telemetry rejects motion. If homing takes longer than the verification window (five status polls, roughly ten seconds after the adapter returns), treat it as unverified and check the printer before any retry. For an external camera adapter, the MCP checks JPEG size and markers; freshness must be enforced by the adapter itself.
+
+**Tested on X1 in cloud mode:** native Studio homing followed by live capture, and the MCP's already-homed path returning a live frame. Hardware motion initiated by the MCP is not yet verified; its dispatch path is covered by fixtures. One view may still hide part of the plate.
 
 ## Compatibility
 
