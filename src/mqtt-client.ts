@@ -419,6 +419,22 @@ export class BambuMQTTClient {
     return this.controlAndConfirm("print.resume", (s) => s === "RUNNING", "resume");
   }
 
+  /**
+   * Studio's "Auto homing" on printers that advertise MQTT homing (fun bit 32): one signed
+   * print.back_to_center. Returns the printer's reply; the caller must confirm the axes from a
+   * status report the printer sends afterwards.
+   */
+  async homeAxes(): Promise<any> {
+    return this.sendControlCommand("print.back_to_center");
+  }
+
+  /** Whether this printer advertises Studio's MQTT homing command (fun bit 32). */
+  supportsMqttHoming(status: any = this.getCachedStatus()): boolean {
+    const fun = status?.fun;
+    if (typeof fun !== "string" || !/^[0-9A-Fa-f]{1,16}$/.test(fun)) return false;
+    return ((BigInt("0x" + fun) >> 32n) & 1n) === 1n;
+  }
+
   async setPrintSpeed(speed: number): Promise<any> {
     return this.sendCommand("print.print_speed", { param: speed.toString() });
   }

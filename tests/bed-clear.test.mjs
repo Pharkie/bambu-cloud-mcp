@@ -9,11 +9,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { registerCloudTools } from '../dist/tools/cloud.js';
 import { inspectionProfile } from '../dist/bed-inspection-models.js';
 
-async function withTool(t, capture, mqtt, prefix = '00W') {
+async function withTool(t, capture, mqtt, prefix = '00W', agent) {
   const server = new McpServer({ name: 'fixture', version: '1.0.0' });
   const client = new Client({ name: 'fixture-client', version: '1.0.0' });
   const config = { id: 'fixture-x1', serialNumber: prefix + '0'.repeat(12), model: 'X1' };
-  registerCloudTools(server, { resolvePrinters: id => id === 'fixture-x1' ? [{ config, mqtt }] : [] }, {}, capture);
+  registerCloudTools(server, { resolvePrinters: id => id === 'fixture-x1' ? [{ config, mqtt }] : [] }, {}, capture, () => agent);
   const [a, b] = InMemoryTransport.createLinkedPair();
   t.after(async () => { await client.close(); await server.close(); });
   await server.connect(b);
@@ -75,41 +75,80 @@ test('real MCP capture uses configured executable and discards output on failure
   assert.equal(failed.content.length, 1);
 });
 
-test('supervised MCP inspection verifies printer telemetry, not adapter stdout', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'bambu-home-test-'));
-  const exe = join(dir, 'home-adapter');
-  const audit = join(dir, 'dispatch');
-  const vars = { BAMBU_STUDIO_HOME_INSPECT: exe, BAMBU_STUDIO_CAMERA_CAPTURE: exe, BAMBU_STUDIO_CAMERA_PRINTER: 'fixture-x1' };
-  const old = Object.fromEntries(Object.keys(vars).map(k => [k, process.env[k]]));
-  Object.assign(process.env, vars);
-  t.after(async () => {
-    for (const [k, v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
-    await rm(dir, { recursive: true, force: true });
-  });
-  await writeFile(exe, `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(audit)}, process.argv[2]+'\\n'); console.log('HOME_REQUESTED');`, {mode: 0o700});
-  const {readFile} = await import('node:fs/promises');
+test('supervised inspection homes natively, verifies fresh telemetry, and only lowers the bed', async t => {
   const image = {type:'image',mimeType:'image/jpeg',data:'/9j/2Q=='};
-  let captures = 0;
-  let seq = [];
-  const client = await withTool(t, async () => { captures++; return image; }, {requestInspectionStatus: async () => ({
-    _cached_at: new Date().toISOString(), gcode_state:'FINISH', print_error:0, nozzle_target_temper:0, bed_target_temper:0, home_flag: 8, ...seq.shift(),
-  })});
-  const call = (confirmed = true) => client.callTool({name:'home_and_inspect_bed',arguments:{printer:'fixture-x1',operator_confirmed_safe_to_home:confirmed}});
-  assert.ok((await call(false)).isError);
+  let captures = 0, homes = 0, seq = [], homeReply = {result:'success'}, sent = [], printerReply = {result:'SUCCESS',err_code:0}, dropNext = true;
+  const agent = { call: async (cmd, args) => {
+    if (cmd === 'user_id') return {ok:true,user_id:'1'};
+    if (cmd === 'status') return {ok:true};
+    if (cmd === 'send') { sent.push(JSON.parse(args.json).print); if (dropNext) { dropNext = false; return {ok:false,send_rc:-2}; } return {ok:true,send_rc:0,reply:{print:printerReply}}; }
+    throw new Error('unexpected ' + cmd);
+  }};
+  const mqtt = {
+    supportsMqttHoming: () => true,
+    homeAxes: async () => { homes++; return homeReply; },
+    requestInspectionStatus: async () => ({ _cached_at: new Date().toISOString(), gcode_state:'FINISH', print_error:0,
+      nozzle_target_temper:0, bed_target_temper:0, home_flag: 8, ...seq.shift() }),
+  };
+  const client = await withTool(t, async () => { captures++; return image; }, mqtt, '00W', agent);
+  const call = (args = {}) => client.callTool({name:'home_and_inspect_bed',arguments:{printer:'fixture-x1',operator_confirmed_safe_to_home:true,...args}});
+  assert.ok((await client.callTool({name:'home_and_inspect_bed',arguments:{printer:'fixture-x1',operator_confirmed_safe_to_home:false}})).isError);
+  assert.ok((await call({lower_bed_mm: 61})).isError);
+  assert.ok((await call({lower_bed_mm: -5})).isError);
   seq = [{gcode_state:'RUNNING'}];
   assert.equal((await call()).structuredContent.home, 'not_requested');
-  seq = [{home_flag:12}];
-  assert.equal((await call()).structuredContent.home, 'already_homed');
-  await assert.rejects(readFile(audit), {code:'ENOENT'});
-  seq = [{}, {}, {home_flag:12}];
-  const verified = await call();
-  assert.deepEqual(verified.structuredContent, {home:'verified',bed_clearance:'unknown',evidence:'live_frame'});
-  assert.deepEqual(verified.content[1], image);
-  assert.equal(captures, 3);
-  seq = [];
+  seq = [{bed_target_temper:60}];
+  assert.equal((await call()).structuredContent.home, 'not_requested');
+  assert.equal(homes, 0); assert.equal(sent.length, 0);
+
+  // already homed, no lowering: no motion at all
+  seq = [{home_flag:15}];
+  const still = await call({lower_bed_mm: 0});
+  assert.deepEqual(still.structuredContent, {home:'already_homed',bed:'not_moved',bed_clearance:'unknown',evidence:'live_frame'});
+  assert.equal(homes, 0); assert.equal(sent.length, 0);
+
+  // unhomed: home, Z confirmed only from fresh telemetry, then lower the bed (Z+ only, soft limits on)
+  seq = [{}, {}, {home_flag:11}, {home_flag:15}, {home_flag:15}];
+  const done = await call({lower_bed_mm: 25});
+  assert.deepEqual(done.structuredContent, {home:'verified',bed:'lowered',bed_clearance:'unknown',evidence:'live_frame'});
+  assert.equal(homes, 1);
+  assert.equal(sent.length, 2);  // first publish refused with -2 (nothing sent), retried once
+  assert.equal(sent[1].param, sent[0].param);
+  assert.equal(sent[0].command, 'gcode_line');
+  assert.match(sent[0].param, /M211 X1 Y1 Z1/);
+  assert.match(sent[0].param, /G91 \nG1 Z25\.0 F900/);
+  assert.doesNotMatch(sent[0].param, /G1 Z-|G28|G90\n/);
+
+  // printer does not acknowledge the move: unverified, then latched
+  seq = [{home_flag:15}, {home_flag:15}];
+  printerReply = {result:'FAILED',err_code:84033544};
+  const refused = await call();
+  assert.equal(refused.structuredContent.bed, 'unverified');
+  assert.equal((await call()).structuredContent.home, 'blocked');
+  assert.equal(homes, 1);
+  assert.equal(captures, 2);
+});
+
+test('home command not accepted is unverified and latches', async t => {
+  let homes = 0;
+  const mqtt = { supportsMqttHoming: () => true, homeAxes: async () => { homes++; return {result:'failed'}; },
+    requestInspectionStatus: async () => ({ _cached_at: new Date().toISOString(), gcode_state:'IDLE', print_error:0,
+      nozzle_target_temper:0, bed_target_temper:0, home_flag: 0 }) };
+  const client = await withTool(t, async () => null, mqtt, '00W', { call: async () => ({}) });
+  const call = () => client.callTool({name:'home_and_inspect_bed',arguments:{printer:'fixture-x1',operator_confirmed_safe_to_home:true}});
   assert.equal((await call()).structuredContent.home, 'unverified');
   assert.equal((await call()).structuredContent.home, 'blocked');
-  assert.equal(await readFile(audit,'utf8'), 'fixture-x1\nfixture-x1\n');
+  assert.equal(homes, 1);
+});
+
+test('no MQTT homing support or unvalidated model means no motion', async t => {
+  let homes = 0;
+  const mqtt = { supportsMqttHoming: () => false, homeAxes: async () => { homes++; } , requestInspectionStatus: async () => ({ _cached_at: new Date().toISOString(), gcode_state:'IDLE', print_error:0, nozzle_target_temper:0, bed_target_temper:0, home_flag: 0 }) };
+  const a = await withTool(t, async () => null, mqtt, '00W', { call: async () => ({}) });
+  assert.equal((await a.callTool({name:'home_and_inspect_bed',arguments:{printer:'fixture-x1',operator_confirmed_safe_to_home:true}})).structuredContent.home, 'not_requested');
+  const b = await withTool(t, async () => null, { ...mqtt, supportsMqttHoming: () => true }, '030', { call: async () => ({}) });
+  assert.equal((await b.callTool({name:'home_and_inspect_bed',arguments:{printer:'fixture-x1',operator_confirmed_safe_to_home:true}})).structuredContent.home, 'not_requested');
+  assert.equal(homes, 0);
 });
 
 test('all published model profiles select their physical axis without implying motion support', () => {

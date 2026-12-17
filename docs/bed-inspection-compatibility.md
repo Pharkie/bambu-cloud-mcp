@@ -21,9 +21,9 @@ See also Bambu's [comparison page](https://bambulab.com/en/compare), [A2L produc
 
 ## How the MCP uses this
 
-- `bed_inspection_capabilities` reports the model inferred from its configured vendor serial prefix, the physical axis candidate, and which camera source it will try (`native`, `external_adapter` or `lan_liveview_only`) and whether an experimental homing adapter is configured. It does not guarantee a frame will arrive, suitable camera pose, or authorization to move.
+- `bed_inspection_capabilities` reports the model inferred from its configured vendor serial prefix, the physical axis candidate, and which camera source it will try (`native`, `external_adapter` or `lan_liveview_only`) and whether native supervised homing is available (`native`, `not_available` or `unsupported`). It does not guarantee a frame will arrive, suitable camera pose, or authorization to move.
 - `check_bed_clear` never moves hardware and never falls back to SD recordings. With no fresh frame, limited visibility, or no camera, clearance remains unknown. An open-frame printer may need a fixed external view rather than a printer-side jog.
-- `home_and_inspect_bed` rejects all profiles other than the scoped experimental X1 profile before requesting motion. It is not a default bed-raising command, does not jog after homing, and is not an unattended clearance check. Bambu Cloud and Handy settings are not changed.
+- `home_and_inspect_bed` rejects all profiles other than the tested X1 profile before requesting motion. On the X1 it homes with Bambu's signed `back_to_center` (advertised by `fun` bit 32), then may lower the bed (Z+, CoreXY only) up to 60 mm through the plugin's encrypted, signed `gcode_line`. It never moves the bed toward the nozzle and is not an unattended clearance check. Bed slingers move the plate on Y, so a Z move would change toolhead height instead; they stay read-only. Bambu Cloud and Handy settings are not changed.
 
 ## What earns a model-specific motion profile
 

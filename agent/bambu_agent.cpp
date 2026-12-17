@@ -532,6 +532,10 @@ int main() {
             if (dev.empty() || out.empty() || out[0] != '/') { reply(id, false, "\"error\":\"dev and absolute out path required\""); continue; }
             auto r = camera_frame(cfg, version, dev, out);
             reply(id, r.first, r.second);
+        } else if (cmd == "user_id") {
+            // Studio adds the signed-in account id to gcode_line (MachineObject::publish_gcode)
+            std::string uid = NET(std::string (*)(void *), "get_user_id")(agent);
+            reply(id, !uid.empty(), "\"user_id\":\"" + esc(uid) + "\"");
         } else if (cmd == "auth") {
             // the login payload Bambu Studio injects into its MakerWorld web view (contains the user token);
             // returned only to the local MCP process so it can call MakerWorld's API as the signed-in user

@@ -101,6 +101,28 @@ async function nativeAgentFrame(config: PrinterConnection["config"], out: string
   return decoded.code === 0;
 }
 
+/**
+ * Lower a CoreXY bed (Z+, away from the nozzle) the way Studio's jog does (DevAxisCtrl.cpp): soft limits on,
+ * one relative move, previous mode restored. Sent through Bambu's plugin, which encrypts the G-code to the
+ * printer's certificate (param_enc) and signs it, as cloud-mode firmware requires. True only on the printer's SUCCESS.
+ */
+type MotionAgent = { call(cmd: string, args: Record<string, unknown>, timeoutMs?: number): Promise<any> };
+
+async function lowerBed(agent: MotionAgent, serial: string, mm: number, uid: string): Promise<boolean> {
+  if (!Number.isFinite(mm) || mm <= 0 || mm > 60) return false;
+  const gcode = `M211 S \nM211 X1 Y1 Z1\nM1002 push_ref_mode\nG91 \nG1 Z${mm.toFixed(1)} F900\nM1002 pop_ref_mode\nM211 R\n`;
+  const json = JSON.stringify({ print: { command: "gcode_line", param: gcode, sequence_id: String(20000 + Math.floor(Math.random() * 9000)), user_id: uid } });
+  let r: any = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    r = await agent.call("send", { dev: serial, json }, 40000).catch(() => null);
+    // -2 = the plugin had no printer channel and published nothing; re-prime it and try again
+    if (r?.send_rc !== -2) break;
+    await agent.call("status", { dev: serial }, 30000).catch(() => null);
+  }
+  const p = r?.reply?.print;
+  return r?.send_rc === 0 && String(p?.result ?? "").toUpperCase() === "SUCCESS" && Number(p?.err_code ?? 0) === 0;
+}
+
 async function captureLiveFrame(config: PrinterConnection["config"], timeoutMs = 30000): Promise<Content | null> {
   const base = path.join(os.homedir(), ".bambu-mcp", "tmp");
   fs.mkdirSync(base, { recursive: true, mode: 0o700 });
@@ -133,7 +155,8 @@ async function captureLiveFrame(config: PrinterConnection["config"], timeoutMs =
   }
 }
 
-export function registerCloudTools(server: McpServer, fleet: FleetManager, recipes = new PrintRecipes(), liveFrame = captureLiveFrame): void {
+export function registerCloudTools(server: McpServer, fleet: FleetManager, recipes = new PrintRecipes(), liveFrame = captureLiveFrame,
+    motionAgent: () => MotionAgent | undefined = getCloudAgent): void {
   const remainingGrams = z.number().finite().nonnegative().optional().describe("Measured or estimated net filament grams remaining on the explicitly selected spool (exclude spool weight)");
   const trayIndex = z.number().int().min(0).max(15);
   const plateIndex = z.number().int().min(1).safe();
@@ -390,35 +413,38 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
     inputSchema: { printer: z.string().optional() },
     annotations: { readOnlyHint: true },
   }, async ({ printer }) => {
-    const { config } = one(fleet, printer);
+    const { config, mqtt } = one(fleet, printer);
     const { supervised_home_candidate, ...profile } = inspectionProfile(config.serialNumber);
     const externalCamera = path.isAbsolute(process.env.BAMBU_STUDIO_CAMERA_CAPTURE ?? "") && process.env.BAMBU_STUDIO_CAMERA_PRINTER === config.id;
-    const homeConfigured = path.isAbsolute(process.env.BAMBU_STUDIO_HOME_INSPECT ?? "") && process.env.BAMBU_STUDIO_CAMERA_PRINTER === config.id;
     // "native": Bambu's camera tunnel through the bundled agent (no Studio app); availability is only known per capture
     const capabilities = { ...profile, camera_source: externalCamera ? "external_adapter" : getCloudAgent() ? "native" : "lan_liveview_only",
-      supervised_home: !supervised_home_candidate ? "unsupported" : homeConfigured ? "experimental_configured" : "not_configured" };
+      supervised_home: !supervised_home_candidate ? "unsupported" : !motionAgent() ? "not_available"
+        : mqtt.supportsMqttHoming(await mqtt.requestInspectionStatus().catch(() => null)) ? "native" : "not_available" };
     return { ...text(JSON.stringify(capabilities)), structuredContent: capabilities };
   });
   server.registerTool("home_and_inspect_bed", {
-    description: "Supervised X1 inspection. With the operator present at the printer and explicitly confirming that the chamber and travel path are clear NOW, use an opt-in Studio adapter to home if needed, verify fresh Z telemetry, then return a live frame. Never a way to check an uncleared chamber, never starts a print, and never jogs upward after homing. Use check_bed_clear for read-only inspection.",
-    inputSchema: { printer: z.string().optional(), operator_confirmed_safe_to_home: z.literal(true) },
+    description: "Supervised bed inspection on a CoreXY printer with a validated profile (X1 so far). With the operator confirming the chamber and travel path are clear NOW, homes the axes if needed (Bambu's own signed homing command, verified from fresh telemetry), lowers the bed so the toolhead no longer hides the plate, then returns a live frame. Never moves the bed toward the nozzle, never starts a print, and never declares the bed clear. Use check_bed_clear for read-only inspection.",
+    inputSchema: {
+      printer: z.string().optional(),
+      operator_confirmed_safe_to_home: z.literal(true),
+      lower_bed_mm: z.number().min(0).max(60).default(30).describe("Lower the bed this far after homing (away from the nozzle) so the toolhead stops hiding the plate. 0 = no move."),
+    },
     annotations: { readOnlyHint: false, idempotentHint: false, destructiveHint: true },
-  }, async ({ printer, operator_confirmed_safe_to_home }) => {
+  }, async ({ printer, operator_confirmed_safe_to_home, lower_bed_mm }) => {
     const { config, mqtt } = one(fleet, printer);
-    const result = (home: string, message: string, image: Content | null = null) => ({
-      structuredContent: { home, bed_clearance: "unknown", evidence: image?.type === "image" ? "live_frame" : "unavailable" },
+    const result = (home: string, message: string, image: Content | null = null, bed = "not_moved") => ({
+      structuredContent: { home, bed, bed_clearance: "unknown", evidence: image?.type === "image" ? "live_frame" : "unavailable" },
       content: image?.type === "image" ? [...text(message).content, image] : text(message).content,
     });
-    const exe = process.env.BAMBU_STUDIO_HOME_INSPECT;
     if (!inspectionProfile(config.serialNumber).supervised_home_candidate) {
       return result("not_requested", "No validated homing profile for this printer model. Use check_bed_clear for live, read-only inspection. No motion requested.");
     }
-    if (!operator_confirmed_safe_to_home || !exe || !path.isAbsolute(exe) ||
-        process.env.BAMBU_STUDIO_CAMERA_PRINTER !== config.id) {
-      return result("not_requested", "Supervised home inspection is not enabled for this printer. No motion requested.");
+    const agent = motionAgent();
+    if (!operator_confirmed_safe_to_home || !agent) {
+      return result("not_requested", "This printer does not advertise Bambu's MQTT homing, or the cloud agent is unavailable. No motion requested.");
     }
     if (inspectionInProgress.has(config.id) || uncertainHome.has(config.id)) {
-      return result("blocked", "An inspection is running or a previous home was not verified. Check the printer physically before resetting the server. No motion requested.");
+      return result("blocked", "An inspection is running or a previous move was not verified. Check the printer physically before restarting the server. No motion requested.");
     }
     inspectionInProgress.add(config.id);
     try {
@@ -430,39 +456,57 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
         if (!Number.isFinite(at) || at < since || at > Date.now() || Date.now() - at > 5000 ||
             !["IDLE", "FINISH"].includes(s.gcode_state ?? "") || s.print_error !== 0 ||
             s.nozzle_target_temper !== 0 || s.bed_target_temper !== 0 ||
-            !Number.isInteger(s.home_flag) || s.home_flag === 0) return null;
+            !Number.isInteger(s.home_flag)) return null;
         return s;
       };
+      const allHomed = (s: any) => (Number(s.home_flag) & 7) === 7;
       const before = await safeState();
-      if (!before) return result("not_requested", "No fresh idle X1 axis status with heaters off. No motion requested.");
-      const homed = (Number(before.home_flag) & 4) !== 0;
-      if (!homed) {
-        const baseline = await liveFrame(config).catch(() => null);
-        if (baseline?.type !== "image") return result("not_requested", "The live camera is unavailable. No motion requested.");
+      if (!before) return result("not_requested", "No fresh idle status with heaters off. No motion requested.");
+      if (!mqtt.supportsMqttHoming(before)) return result("not_requested", "This printer does not advertise Bambu's MQTT homing. No motion requested.");
+      const wasHomed = allHomed(before);
+      if (!wasHomed) {
+        // slow preparation first, so the last safety check sits right before the command
+        await (mqtt as any).installSigningTrust?.().catch(() => undefined);
         const dispatch = await safeState();
-        if (!dispatch || (Number(dispatch.home_flag) & 4) !== 0) return result("not_requested", "Printer state changed before dispatch. No motion requested.");
+        if (!dispatch || allHomed(dispatch)) return result("not_requested", "Printer state changed before dispatch. No motion requested.");
         uncertainHome.add(config.id);
-        const issued = await run(exe, [config.id], 12000);
-        if (issued.code !== 0 || issued.out.trim() !== "HOME_REQUESTED") {
-          return result("unverified", "The home request was not verified; it may have been sent. Check the printer; do not retry automatically.");
+        const reply = await mqtt.homeAxes().catch(() => null);
+        if (String(reply?.result ?? "").toLowerCase() !== "success") {
+          return result("unverified", "The printer did not accept the home command; it may still have moved. Check the printer; do not retry automatically.");
         }
         let verified = false;
-        for (let i = 0; i < 5; i++) {
+        const deadline = Date.now() + 60000;  // an X1 reported X/Y after ~8 s and Z after ~22 s
+        while (!verified && Date.now() < deadline) {
           const s = await safeState();
-          if (s && (Number(s.home_flag) & 4) !== 0) { verified = true; break; }
+          if (s && allHomed(s)) verified = true;
+          else await new Promise((r) => setTimeout(r, 1500));
         }
-        if (!verified) return result("unverified", "The printer did not confirm a fresh, idle, homed Z state. Check it physically; do not retry automatically.");
+        if (!verified) return result("unverified", "Fresh telemetry did not confirm X, Y and Z homed within 60 s. Check the printer physically; do not retry automatically.");
         uncertainHome.delete(config.id);
       }
+      let bed = "not_moved";
+      if (lower_bed_mm > 0) {
+        const uid = await agent.call("user_id", {}, 20000).then((r: any) => String(r?.user_id ?? "")).catch(() => "");
+        const s = await safeState();
+        if (!s || !allHomed(s)) return result(wasHomed ? "already_homed" : "verified", "Printer state changed after homing; the bed was not lowered.");
+        uncertainHome.add(config.id);
+        const lowered = await lowerBed(agent, config.serialNumber!, lower_bed_mm, uid);
+        if (!lowered) return result(wasHomed ? "already_homed" : "verified", "The printer did not acknowledge the bed move; it may still have moved. Check the printer; do not retry automatically.", null, "unverified");
+        uncertainHome.delete(config.id);
+        bed = "lowered";
+        await new Promise((r) => setTimeout(r, Math.min(15000, 2000 + lower_bed_mm * 150)));  // F900 = 15 mm/s
+      }
       const image = await liveFrame(config).catch(() => null);
-      const summary = homed ? "Z already reported homed; no motion requested." : "Fresh printer telemetry confirmed Z homed.";
-      return result(homed ? "already_homed" : "verified", image?.type === "image"
+      const summary = (wasHomed ? "Axes already reported homed." : "Fresh telemetry confirmed X, Y and Z homed.") +
+        (bed === "lowered" ? ` The printer acknowledged lowering the bed ${lower_bed_mm} mm.` : "");
+      return result(wasHomed ? "already_homed" : "verified", image?.type === "image"
         ? `${summary} Inspect the live frame. If any usable area is hidden, bed clearance remains unknown. This is not permission to print.`
-        : `${summary} No fresh frame is available; bed clearance remains unknown.`, image);
+        : `${summary} No fresh frame is available; bed clearance remains unknown.`, image, bed);
     } finally {
       inspectionInProgress.delete(config.id);
     }
   });
+
   server.registerTool("check_bed_clear", {
     description: "Read-only pre-print camera check. Returns a live frame, never a recording or permission to print. Does not move the bed, change settings, or start a print.",
     inputSchema: { printer: z.string().optional() },

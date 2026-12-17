@@ -94,13 +94,17 @@ Use `bed_inspection_capabilities` to distinguish Y-moving beds from Z-moving pla
 
 Optional override: set `BAMBU_STUDIO_CAMERA_CAPTURE` to a trusted executable's absolute path and `BAMBU_STUDIO_CAMERA_PRINTER` to the printer ID to use your own capture command for that printer instead. It receives one argument, a private output path for a fresh JPEG, and must exit nonzero rather than return a cached image.
 
-**Experimental: supervised home and inspect on X1.** `home_and_inspect_bed` uses a separately configured local adapter to request native homing if Z is not referenced. It verifies Z from a fresh printer report, then takes a new live frame. If Z already reports homed, it takes the frame without requesting motion. No additional upward jog is issued. This is not an unattended pre-print check.
+**Supervised home, lower the bed, and look (X1).** On an X1 the toolhead hides the back of the plate, so a single frame is rarely enough. `home_and_inspect_bed` does what you would do at the printer. It homes the axes if needed, using Bambu's own signed homing command, and confirms X, Y and Z from fresh printer reports. Then it lowers the bed `lower_bed_mm` (default 30, max 60) so the toolhead stops hiding the plate, and returns a new live frame. No Studio and no extra setup are needed in cloud mode.
 
-Set `BAMBU_STUDIO_HOME_INSPECT` to the absolute path of a trusted adapter for the same printer. It receives the printer ID and must verify the selected printer, local operator authorization and safe conditions at dispatch. The operator must be present, keep the chamber clear, and not start another job from Studio, Handy or the printer during inspection. Call with `operator_confirmed_safe_to_home: true` only after explicit confirmation for that attempt. The adapter prints `HOME_REQUESTED` only after submitting native homing, not just opening a dialog. An unverified request blocks further home attempts in the same MCP session until the operator inspects the printer and resets the session. The MCP does not ship a motion adapter.
+![Homed, then bed lowered 30 mm: the toolhead no longer hides the plate](docs/bed-inspection-lowered.jpg)
 
-Missing, ambiguous, or zero-valued axis telemetry rejects motion. If homing takes longer than the verification window (five status polls, roughly ten seconds after the adapter returns), treat it as unverified and check the printer before any retry. For an external capture override, the MCP checks JPEG size and markers; freshness must be enforced by that command itself.
+- **Lowers only.** The bed never moves toward the nozzle. The move is Studio's own jog: firmware soft limits on, one relative Z move, previous mode restored. It goes through Bambu's networking plugin, which encrypts it to the printer's certificate and signs it, as cloud-mode firmware requires.
+- **Operator present.** Call with `operator_confirmed_safe_to_home: true` only after the person at the printer confirms the chamber and travel path are clear for that attempt. It only runs when the printer is idle, the heaters are off, there are no errors, and it advertises Bambu's MQTT homing.
+- **Fails closed.** If the printer does not acknowledge a command or confirm homing within 60 s, the result is `unverified`. Further motion is then blocked until the MCP server is restarted after someone checks the printer.
+- **Never a verdict.** `bed_clearance` is always `unknown`; the agent judges the image, and a clear-looking frame is not permission to print.
+- **Allow time.** A cold call can take up to about two minutes (homing about 25 s, first camera frame about 14 s). Hermes allows 300 s by default; raise your client's tool timeout if it is lower.
 
-**Tested on X1 in cloud mode:** live frames through the MCP with no Studio running, a manual home followed by a live frame, and the MCP's already-homed path. Hardware motion initiated by the MCP is not yet verified; its dispatch path is covered by fixtures. One view may still hide part of the plate.
+**Tested on X1 in cloud mode, no Studio running:** MCP-sent homing (X/Y referenced after about 8 s, Z after about 22 s), MCP-sent bed lowering, and live frames after each. Other models stay read-only until tested on real hardware.
 
 ## Compatibility
 
