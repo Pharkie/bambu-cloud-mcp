@@ -45,6 +45,11 @@ Search MakerWorld and view the model before downloading it.
 
 See overhangs and suggested orientations, then slice with your own Bambu Studio settings. Check the toolpath preview for layout and brim before sending.
 
+For raised lettering and other touching meshes, install Shapely 2 alongside Pillow.
+It lets `analyze_model` exclude supported horizontal faces from overhang estimates.
+Check `horizontal_contact_check` in the report. Sloped joins still count, and the
+preview highlights partly supported triangles in full.
+
 <p align="center"><img src="docs/analyze.png" width="100%" alt="3DBenchy overhangs highlighted by angle"></p>
 
 <p align="center"><img src="docs/slice.png" width="70%" alt="Sliced 3DBenchy plate preview coloured by height"></p>

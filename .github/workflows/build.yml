@@ -14,7 +14,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install cryptography
+      - run: pip install cryptography Pillow "shapely>=2,<3"
+      - run: python3 -m unittest discover -s tests -p test_contacts.py
       - run: python3 signing/open-bamboo-networking/fetch_slicer_credentials.py --self-test
       - run: python3 -m py_compile signing/setup.py signing/open-bamboo-networking/*.py
       - run: python3 -m py_compile scripts/*.py

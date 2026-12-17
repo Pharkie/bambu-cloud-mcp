@@ -8,12 +8,17 @@ A downward-facing surface is an overhang when it is flatter than --threshold deg
 (Bambu Studio's default support threshold is 30 deg; 45 deg is the usual rule of thumb), unless it
 sits on the bed. Prints a JSON report and writes an isometric render with overhangs in colour:
 red = nearly flat ceiling/bridge, orange = steep overhang, yellow = borderline.
-Pure Python + Pillow.
+Pillow, with optional Shapely 2 for touching horizontal faces.
 """
 import argparse, json, math, re, struct, sys, zipfile
 import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageDraw
+
+try:
+    from shapely import polygons, union_all, difference, area
+except ImportError:
+    polygons = None
 
 
 # ------------------------------------------------------------------ loading
@@ -141,8 +146,34 @@ def rotate(tris, which):
     return [tuple(R(p) for p in t) for t in tris]
 
 
+def exposed_areas(tris, zmin):
+    """Subtract horizontal contact patches even when the two meshes use different triangles."""
+    if polygons is None:
+        return {}
+    planes = {}
+    for i, t in enumerate(tris):
+        z = t[0][2]
+        if z < zmin + 0.2 or any(abs(p[2] - z) > 1e-7 for p in t):
+            continue
+        nz = normal_area(t)[0][2]
+        if abs(nz) > 0.99999999:
+            planes.setdefault(round(z, 6), ([], []))[int(nz > 0)].append(i)
+
+    def faces(indices):
+        return polygons([[p[:2] for p in tris[i]] for i in indices])
+
+    result = {}
+    for down, up in planes.values():
+        if down and up:
+            support = union_all(faces(up))
+            remaining = area(difference(faces(down), support))
+            result.update(zip(down, map(float, remaining)))
+    return result
+
+
 def analyse(tris, threshold):
     zmin = min(p[2] for t in tris for p in t)
+    exposed = exposed_areas(tris, zmin)
     bands = {"flat (<15 deg)": 0.0, "15-30 deg": 0.0, f"30-{threshold:g} deg": 0.0}
     over, bed, total = [], 0.0, 0.0
     zs = []
@@ -156,6 +187,10 @@ def analyse(tris, threshold):
             bed += a
             continue
         if slope < threshold:
+            if i in exposed:
+                a = exposed[i]
+                if a <= 1e-10:
+                    continue
             over.append((i, slope))
             if slope < 15:
                 bands["flat (<15 deg)"] += a
@@ -167,6 +202,7 @@ def analyse(tris, threshold):
     xs = [p[0] for t in tris for p in t]; ys = [p[1] for t in tris for p in t]; zz = [p[2] for t in tris for p in t]
     oa = sum(bands.values())
     return {
+        "horizontal_contact_check": "enabled" if polygons is not None else "unavailable (install Shapely 2)",
         "triangles": len(tris),
         "size_mm": [round(max(xs) - min(xs), 1), round(max(ys) - min(ys), 1), round(max(zz) - min(zz), 1)],
         "surface_cm2": round(total / 100, 1),
