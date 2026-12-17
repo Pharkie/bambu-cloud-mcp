@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 420" role="img" aria-labelledby="title desc">
-  <title id="title">Bambu Cloud MCP</title><desc id="desc">Keep Bambu Handy. Print with your assistant. An X1 Carbon-inspired silver printer with a layered print behind its smoked glass door.</desc>
+  <title id="title">Bambu Cloud MCP</title><desc id="desc">Keep Bambu Handy. Print with your assistant. An X1 Carbon-inspired silver printer with an AMS on top, four spools under its smoked lid, and a layered print behind the glass door.</desc>
   <defs>
     <linearGradient id="bg" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#101c2b"/><stop offset="1" stop-color="#172e40"/></linearGradient>
     <linearGradient id="silver" x2="1" y2="1"><stop stop-color="#e2e6e8"/><stop offset="1" stop-color="#8b939a"/></linearGradient>
@@ -7,6 +7,13 @@
     <linearGradient id="glass" x2=".4" y2="1"><stop stop-color="#232f37"/><stop offset="1" stop-color="#10171e"/></linearGradient>
     <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="#87c9bf" stroke-opacity=".13"/></pattern>
     <clipPath id="panel"><rect width="1100" height="420" rx="28"/></clipPath>
+    <linearGradient id="amsBase" x2="0" y2="1"><stop stop-color="#3b4249"/><stop offset="1" stop-color="#252a30"/></linearGradient>
+    <linearGradient id="amsSide" x2="1" y2="0"><stop stop-color="#2b3036"/><stop offset="1" stop-color="#1b1f24"/></linearGradient>
+    <linearGradient id="smoke" x2="0" y2="1"><stop stop-color="#4a545c" stop-opacity=".5"/><stop offset=".6" stop-color="#1f262d" stop-opacity=".55"/><stop offset="1" stop-color="#11161b" stop-opacity=".75"/></linearGradient>
+    <linearGradient id="smokeEnd" x2="1" y2="1"><stop stop-color="#4a555e" stop-opacity=".5"/><stop offset="1" stop-color="#11161b" stop-opacity=".72"/></linearGradient>
+    <linearGradient id="roll" x2="0" y2="1"><stop stop-color="#000" stop-opacity=".45"/><stop offset=".35" stop-color="#fff" stop-opacity=".22"/><stop offset=".55" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".5"/></linearGradient>
+    <clipPath id="domeFront"><path d="M744.5 38.8C744.5 -2.5 756.8 -29.7 769.0 -36.2L965.0 -36.2C952.8 -29.7 940.5 -2.5 940.5 38.8Z"/></clipPath>
+    <clipPath id="domeEnd"><path d="M940.5 38.8C940.5 -2.5 952.8 -29.7 965.0 -36.2C977.2 -42.6 989.5 -28.4 989.5 12.9Z"/></clipPath>
   </defs>
   <g clip-path="url(#panel)">
     <rect width="1100" height="420" fill="url(#bg)"/>
@@ -21,7 +28,7 @@
     </g>
     <text x="58" y="311" fill="#d4e5ed" font-family="system-ui, sans-serif" font-size="26">Print with your assistant.</text>
     <text x="58" y="346" fill="#d4e5ed" font-family="system-ui, sans-serif" font-size="26">Keep Bambu Handy.</text>
-    <g stroke-linecap="round" stroke-linejoin="round">
+    <g stroke-linecap="round" stroke-linejoin="round" transform="translate(836 352) scale(.8) translate(-836 -352)">
       <ellipse cx="836" cy="345" rx="170" ry="24" fill="#0b1420" opacity=".64"/>
       <path d="M734 93L803 57H1011L943 93Z" fill="url(#silver)" stroke="#d0d5d8" stroke-width="1.5"/>
       <path d="M760 88L808 63H989L944 88Z" fill="#3c454c" stroke="#747d85" stroke-width="1.5"/>
@@ -43,6 +50,19 @@
       <circle cx="736" cy="115" r="8" fill="none" stroke="#6cebd4" stroke-width="2"/>
       <path d="M733 115L735 117L739 112 M751 111H768 M751 118H765" fill="none" stroke="#b3d6d5" stroke-width="1.3"/>
       <path d="M898 111H923" stroke="#666f76" stroke-width="2"/>
+      <!-- AMS on top: dark base with four feeders, smoked arched lid over four spools -->
+      <path d="M739.5 91.8L796.5 61.9H995.5L944.5 91.8Z" fill="#0b1420" opacity=".32"/>
+      <path d="M744.5 90.8H940.5L989.5 64.9" stroke="#0b1420" stroke-opacity=".55" stroke-width="3"/>
+      <path d="M940.5 90.8L989.5 64.9V12.9L940.5 38.8Z" fill="url(#amsSide)" stroke="#4a525a" stroke-width="1.2"/>
+      <rect x="744.5" y="38.8" width="196" height="52" rx="3" fill="url(#amsBase)" stroke="#5b646c" stroke-width="1.2"/>
+      <rect x="761.2" y="50.8" width="26" height="30" rx="3" fill="#20252b" stroke="#3a4249" stroke-width=".8"/><rect x="765.2" y="53.8" width="18" height="3" rx="1.5" fill="#6cebd4" opacity=".85"/><circle cx="774.2" cy="68.8" r="3.6" fill="#0c1013" stroke="#69737b" stroke-width="1"/><rect x="806.8" y="50.8" width="26" height="30" rx="3" fill="#20252b" stroke="#3a4249" stroke-width=".8"/><rect x="810.8" y="53.8" width="18" height="3" rx="1.5" fill="#6cebd4" opacity=".85"/><circle cx="819.8" cy="68.8" r="3.6" fill="#0c1013" stroke="#69737b" stroke-width="1"/><rect x="852.2" y="50.8" width="26" height="30" rx="3" fill="#20252b" stroke="#3a4249" stroke-width=".8"/><rect x="856.2" y="53.8" width="18" height="3" rx="1.5" fill="#6cebd4" opacity=".85"/><circle cx="865.2" cy="68.8" r="3.6" fill="#0c1013" stroke="#69737b" stroke-width="1"/><rect x="897.8" y="50.8" width="26" height="30" rx="3" fill="#20252b" stroke="#3a4249" stroke-width=".8"/><rect x="901.8" y="53.8" width="18" height="3" rx="1.5" fill="#6cebd4" opacity=".85"/><circle cx="910.8" cy="68.8" r="3.6" fill="#0c1013" stroke="#69737b" stroke-width="1"/>
+      <text x="934.5" y="46.3" fill="#dfe6ea" font-family="system-ui, sans-serif" font-weight="700" font-size="6.5" letter-spacing="1" text-anchor="end" dominant-baseline="middle" opacity=".85">AMS</text>
+      <g clip-path="url(#domeFront)"><rect x="740.5" y="-51.2" width="204" height="100" fill="#10161b"/><rect x="755.0" y="-41.2" width="38.5" height="92" fill="#f1f4f5"/><g stroke="#000" stroke-opacity=".14" stroke-width="1"><path d="M762.0 -41.2V50.8"/><path d="M768.1 -41.2V50.8"/><path d="M774.2 -41.2V50.8"/><path d="M780.4 -41.2V50.8"/><path d="M786.5 -41.2V50.8"/></g><rect x="755.0" y="-41.2" width="38.5" height="92" fill="url(#roll)"/><rect x="755.0" y="-41.2" width="3" height="92" fill="#cfd8dd" opacity=".55"/><rect x="790.5" y="-41.2" width="3" height="92" fill="#cfd8dd" opacity=".55"/><rect x="800.5" y="-41.2" width="38.5" height="92" fill="#3f80d8"/><g stroke="#000" stroke-opacity=".14" stroke-width="1"><path d="M807.5 -41.2V50.8"/><path d="M813.6 -41.2V50.8"/><path d="M819.8 -41.2V50.8"/><path d="M825.9 -41.2V50.8"/><path d="M832.0 -41.2V50.8"/></g><rect x="800.5" y="-41.2" width="38.5" height="92" fill="url(#roll)"/><rect x="800.5" y="-41.2" width="3" height="92" fill="#cfd8dd" opacity=".55"/><rect x="836.0" y="-41.2" width="3" height="92" fill="#cfd8dd" opacity=".55"/><rect x="846.0" y="-41.2" width="38.5" height="92" fill="#41c07c"/><g stroke="#000" stroke-opacity=".14" stroke-width="1"><path d="M853.0 -41.2V50.8"/><path d="M859.1 -41.2V50.8"/><path d="M865.2 -41.2V50.8"/><path d="M871.4 -41.2V50.8"/><path d="M877.5 -41.2V50.8"/></g><rect x="846.0" y="-41.2" width="38.5" height="92" fill="url(#roll)"/><rect x="846.0" y="-41.2" width="3" height="92" fill="#cfd8dd" opacity=".55"/><rect x="881.5" y="-41.2" width="3" height="92" fill="#cfd8dd" opacity=".55"/><rect x="891.5" y="-41.2" width="38.5" height="92" fill="#ef6a4c"/><g stroke="#000" stroke-opacity=".14" stroke-width="1"><path d="M898.5 -41.2V50.8"/><path d="M904.6 -41.2V50.8"/><path d="M910.8 -41.2V50.8"/><path d="M916.9 -41.2V50.8"/><path d="M923.0 -41.2V50.8"/></g><rect x="891.5" y="-41.2" width="38.5" height="92" fill="url(#roll)"/><rect x="891.5" y="-41.2" width="3" height="92" fill="#cfd8dd" opacity=".55"/><rect x="927.0" y="-41.2" width="3" height="92" fill="#cfd8dd" opacity=".55"/></g>
+      <g clip-path="url(#domeEnd)"><rect x="938.5" y="-51.2" width="55.0" height="100" fill="#26313a"/><circle r="1" fill="#cfd8dd" opacity=".5" transform="matrix(23.03 -12.17 0 34.72 962.0 1.0)"/><circle r=".9" fill="#ef6a4c" transform="matrix(23.03 -12.17 0 34.72 962.0 1.0)"/><circle r=".9" fill="url(#roll)" transform="matrix(23.03 -12.17 0 34.72 962.0 1.0)"/><circle r=".42" fill="#cfd8dd" opacity=".55" transform="matrix(23.03 -12.17 0 34.72 962.0 1.0)"/><circle r=".2" fill="#1a1f24" transform="matrix(23.03 -12.17 0 34.72 962.0 1.0)"/></g>
+      <path d="M744.5 38.8C744.5 -2.5 756.8 -29.7 769.0 -36.2L965.0 -36.2C952.8 -29.7 940.5 -2.5 940.5 38.8Z" fill="url(#smoke)" stroke="#8a949b" stroke-width="1.3"/>
+      <path d="M940.5 38.8C940.5 -2.5 952.8 -29.7 965.0 -36.2C977.2 -42.6 989.5 -28.4 989.5 12.9Z" fill="url(#smokeEnd)" stroke="#8a949b" stroke-width="1.3"/>
+      <path d="M773.0 -33.2L959.0 -33.2" stroke="#eef5f7" stroke-opacity=".5" stroke-width="2.5"/>
+      <path d="M747.5 30.8C748.5 10.8 754.5 -5.2 767.0 -30.2" fill="none" stroke="#eef5f7" stroke-opacity=".28" stroke-width="2"/>
       <path d="M650 192H707 M626 192H638 M626 235H681L708 220 M1006 219H1041L1067 245" fill="none" stroke="#6cebd4" stroke-width="2" stroke-dasharray="3 7"/>
       <circle cx="626" cy="192" r="6" fill="#6cebd4"/><circle cx="626" cy="235" r="6" fill="#f4ae78"/><circle cx="1067" cy="245" r="6" fill="#6cebd4"/>
     </g>

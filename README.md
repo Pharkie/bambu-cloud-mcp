@@ -7,9 +7,9 @@
 
 # Bambu Cloud MCP
 
-Find a model on MakerWorld, check how it will print, slice it with your Bambu Studio presets, and send it from your assistant. **Your printer stays in cloud mode, so Bambu Handy keeps working.**
+Find a model on MakerWorld, check how it will print, slice it with your Bambu Studio presets, and send it from your assistant. **Your printer stays in cloud mode, so Bambu Handy keeps working.** It reads every AMS tray and prints in one colour or several.
 
-[Quick start](#quick-start) · [See the workflow](#from-model-to-print) · [Compatibility](docs/compatibility.md) · [Star history](#star-history)
+[Quick start](#quick-start) · [See the workflow](#from-model-to-print) · [AMS and multi-colour](#ams-and-multi-colour) · [Compatibility](docs/compatibility.md) · [Star history](#star-history)
 
 <img src="docs/bed-inspection-photos.png" width="100%" alt="Real frames from an X1 in cloud mode: just homed, the toolhead hides the back of the plate; after lowering the bed 30 mm the plate is in clear view">
 
@@ -63,7 +63,7 @@ preview highlights partly supported triangles in full.
 Run `preflight_print` to see the selected plate, the matched AMS tray and a filament check. `print_file` only accepts the `preview_id` that preview returns, for the same file, printer, plate and trays, once, within 10 minutes. Nothing prints that wasn't sliced and shown first, even if your client auto-approves tool calls. Confirm the printer, material, tray and a clear bed before sending. Once a job starts, check progress, alerts and available camera stills in the assistant, or switch to Handy.
 
 - **Check the spool:** `preflight_print` previews a sliced plate and suggests a tray only if the printer reports one matching material and colour. Supply `remaining_g` and an explicit tray to compare your estimate of net filament left with the slicer's estimate. Without both weights, sufficiency is unknown.
-- **Print in several colours:** a plate that uses more than one filament (or one that isn't filament 1) takes `ams_mapping` instead of `ams_slot`: the project filament number as Bambu Studio shows it, then the AMS tray index (0 = A1, 4 = B1 ... 15 = D4), one entry for each filament the plate uses, e.g. `"ams_mapping": {"2": 9, "5": 3}` for filament 2 from C2 and filament 5 from A4. `preflight_print` reads the used filaments from the slice, suggests a tray for each one that matches uniquely and refuses a mapping with a missing or unused filament; `print_file` must repeat the mapping it showed. The job goes out with the same `ams_mapping` and `ams_mapping2` arrays Bambu Studio sends. On dual-nozzle printers (H2D, H2C) Studio also sends a `nozzle_mapping`; this server doesn't yet, and multi-colour printing there is untested on hardware.
+- **Print in several colours:** map each filament on the plate to an AMS tray with `ams_mapping`. See [AMS and multi-colour](#ams-and-multi-colour).
 - **Make another:** `save_print_recipe` keeps a local copy of the exact sliced 3MF, selected plate, printer and previous tray. `list_print_recipes` finds saved names. `prepare_reprint` checks the archived file and current AMS before showing a new preview. Keep separate names for different versions.
 
 Spool weight checks (`remaining_g`) and recipes support single-filament plates. They never upload or start a print. Confirm the actual spool and a clear bed before sending.
@@ -78,10 +78,34 @@ Spool weight checks (`remaining_g`) and recipes support single-filament plates. 
 | Models | `makerworld_search`, `makerworld_model`, `makerworld_download`, `analyze_model` |
 | Slicing and printing | `slice_for_print`, `preview_plate`, `preflight_print`, `print_file`; `start_print` and `start_prints` for SD files in LAN mode |
 | Monitoring | `get_status`, `get_version`, `print_history`, `camera_snapshot`, `check_bed_clear`, `bed_inspection_capabilities` |
-| Control | `pause_print`, `resume_print`, `stop_print`, `set_light`; additional hardware, AMS and G-code controls in LAN mode |
+| AMS | `get_status` (every unit and tray), `preflight_print` tray check, `print_file` with `ams_slot` or `ams_mapping`; `change_filament` and `unload_filament` in LAN mode |
+| Control | `pause_print`, `resume_print`, `stop_print`, `set_light`; additional hardware and G-code controls in LAN mode |
 | Files and fleet | `list_files`, `upload_file`, `download_file`, `delete_file`, `list_printers`, `add_printer`, `remove_printer`, `reconnect_printer` |
 
 </details>
+
+## AMS and multi-colour
+
+The assistant knows what's loaded in every AMS and checks it against the slice before anything prints.
+
+<img src="docs/ams.png" width="100%" alt="get_status lists AMS 1 trays A1 to A4 with material and colour; preflight_print maps filament 1 to tray A1 and warns that the colour differs from the slice">
+
+- **See every tray:** `get_status` names each unit (AMS A to D, AMS HT) and lists every tray with material, colour, remaining % on RFID-tagged spools, plus the unit's temperature, humidity and drying status, the external spool and which tray is feeding.
+- **Checked before printing:** `preflight_print` reads which filaments the plate uses, suggests a tray for each one only when exactly one matches material and colour, and warns when what's loaded differs from the slice.
+- **One colour:** pass `ams_slot` (0 = A1, 1 = A2 ... 15 = D4).
+- **Several colours:** pass `ams_mapping` from the project filament number, as Bambu Studio shows it, to a tray, one entry for each filament the plate uses. For example, `{"2": 9, "5": 3}` takes filament 2 from C2 and filament 5 from A4. `preflight_print` refuses a mapping with a missing or unused filament, and `print_file` must repeat the mapping it showed. The job goes out with the same `ams_mapping` and `ams_mapping2` arrays Bambu Studio sends.
+- **Up to four AMS units** (16 trays) per printer.
+
+**Tested so far**
+
+- X1 with one AMS: status, tray checks, and sending a job with a mapping.
+- H2C with four AMS 2 Pro units (community): status and a three-colour preflight.
+
+**Not yet**
+
+- A full multi-colour print through `print_file` hasn't been confirmed on hardware.
+- Dual-nozzle printers (H2D, H2C): Bambu Studio also sends a `nozzle_mapping`, which this server doesn't send yet.
+- Setting a tray's filament type and colour from the assistant is [up for grabs](https://github.com/abdel-darwish-27/bambu-cloud-mcp/issues/3).
 
 ## Live bed inspection
 
