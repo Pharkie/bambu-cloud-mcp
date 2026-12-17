@@ -11,6 +11,10 @@ Find a model on MakerWorld, check how it will print, slice it with your Bambu St
 
 [Quick start](#quick-start) · [See the workflow](#from-model-to-print) · [Compatibility](docs/compatibility.md) · [Star history](#star-history)
 
+<img src="docs/bed-inspection-photos.png" width="100%" alt="Real frames from an X1 in cloud mode: just homed, the toolhead hides the back of the plate; after lowering the bed 30 mm the plate is in clear view">
+
+*Your assistant can look at the bed itself: it homes the printer, lowers the bed out of the toolhead's way and looks again. Real frames, cloud mode, no Bambu Studio. [How it works](#live-bed-inspection)*
+
 ## Quick start
 
 On **Linux**, install Bambu Studio from Flathub and sign in. You’ll also need Node.js 18+, `make`, `g++`, `curl`, `ffmpeg`, and Python 3 with Pillow.
@@ -91,8 +95,6 @@ Use `bed_inspection_capabilities` to distinguish Y-moving beds from Z-moving pla
 Optional override: set `BAMBU_STUDIO_CAMERA_CAPTURE` to a trusted executable's absolute path and `BAMBU_STUDIO_CAMERA_PRINTER` to the printer ID to use your own capture command for that printer instead. It receives one argument, a private output path for a fresh JPEG, and must exit nonzero rather than return a cached image.
 
 **Supervised home, lower the bed, and look (X1).** On an X1 the toolhead hides the back of the plate, so a single frame is rarely enough. `home_and_inspect_bed` does what you would do at the printer. It homes the axes if needed, using Bambu's own signed homing command, and confirms X, Y and Z from fresh printer reports. Then it lowers the bed `lower_bed_mm` (default 30, max 60) so the toolhead stops hiding the plate, and returns a new live frame. No Studio and no extra setup are needed in cloud mode.
-
-<img src="docs/bed-inspection-photos.png" width="100%" alt="Real frames from an X1 in cloud mode: just homed, the toolhead hides the back of the plate; after lowering the bed 30 mm the plate is in clear view">
 
 - **Lowers only.** The bed never moves toward the nozzle. The move is Studio's own jog: firmware soft limits on, one relative Z move, previous mode restored. It goes through Bambu's networking plugin, which encrypts it to the printer's certificate and signs it, as cloud-mode firmware requires.
 - **Operator present.** Call with `operator_confirmed_safe_to_home: true` only after the person at the printer confirms the chamber and travel path are clear for that attempt. It only runs when the printer is idle, the heaters are off, there are no errors, and it advertises Bambu's MQTT homing.
