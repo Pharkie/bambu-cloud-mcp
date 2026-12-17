@@ -192,11 +192,15 @@ function formatStatusMarkdown(
 
   lines.push(...formatNozzleLines(status));
 
+  lines.push(...formatExtruderLines(status));
+
   return lines.join("\n");
 }
 
 /** Rack slots report nozzle ids from 16 up (16 = slot 1). */
 const RACK_BASE_ID = 16;
+const bits = (v: number, start: number, n: number) =>
+  Math.floor(v / 2 ** start) % 2 ** n;
 
 /** Extruder 0 is the main (right) one, 1 the deputy (left), as in Bambu Studio. */
 const EXTRUDER_NAMES: Record<number, string> = { 0: "Right", 1: "Left" };
@@ -261,6 +265,46 @@ export function formatNozzleLines(status: PrinterStatus): string[] {
       const slot = id - RACK_BASE_ID + 1;
       lines.push(`- Rack ${slot}: ${n ? describe(n) : "empty"}`);
     }
+  }
+  return lines;
+}
+
+/** A packed (ams_id << 8 | slot) value as a slot name, or undefined when empty. */
+function packedSlotName(v: number | undefined): string | undefined {
+  if (v === undefined) return undefined;
+  const slot = bits(v, 0, 8);
+  const ams = bits(v, 8, 8);
+  if (slot === 0xff) return undefined;
+  if (ams === 254 || ams === 255) return "external spool";
+  if (ams >= 128) return `AMS HT ${ams - 127}`;
+  return slotLabel(ams * 4 + slot);
+}
+
+/**
+ * Lines for dual-extruder printers (H2D, H2C) that report device.extruder:
+ * each extruder's temperature, which one is active and what it has loaded.
+ * Field layout follows Bambu Studio's ExtderSystemParser::ParseV2_0.
+ */
+export function formatExtruderLines(status: PrinterStatus): string[] {
+  const ext = status.device?.extruder;
+  if (!ext?.info?.length || ext.info.length < 2) return [];
+  const active = ext.state !== undefined ? bits(ext.state, 4, 4) : undefined;
+  const lines = ["\n**Extruders:**"];
+  for (const e of [...ext.info].sort((a, b) => a.id - b.id)) {
+    let line = `- ${EXTRUDER_NAMES[e.id] ?? `Extruder ${e.id}`}`;
+    if (e.id === active) line += " (active)";
+    const parts: string[] = [];
+    if (e.temp !== undefined) {
+      const cur = bits(e.temp, 0, 16);
+      const target = bits(e.temp, 16, 16);
+      parts.push(target ? `${cur}°C (target ${target}°C)` : `${cur}°C`);
+    }
+    const loaded = packedSlotName(e.snow);
+    if (loaded) parts.push(`loaded from ${loaded}`);
+    else if (e.info !== undefined) {
+      parts.push(bits(e.info, 1, 1) ? "filament loaded" : "no filament");
+    }
+    lines.push(`${line}: ${parts.join(", ")}`);
   }
   return lines;
 }
