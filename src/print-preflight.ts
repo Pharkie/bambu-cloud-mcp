@@ -18,6 +18,15 @@ export function slotLabel(slot: number): string {
 }
 
 /** Suggest a tray only on a unique material and colour match. Never infer grams from AMS percentages. */
+/** Same filament colour within rounding: Studio and the AMS often report a shade apart (#151515 vs #161616). */
+export function sameColour(a?: string, b?: string): boolean {
+  if (!a || !b) return false;
+  const rgb = (c: string) => { const m = /^#?([0-9a-f]{6})/i.exec(c); return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : null; };
+  const x = rgb(a), y = rgb(b);
+  if (!x || !y) return a.toUpperCase() === b.toUpperCase();
+  return Math.max(...x.map((v, i) => Math.abs(v - y[i]))) <= 8;
+}
+
 export function assessFilament(info: SliceInfo, status?: PrinterStatus, selected?: number, remaining?: number) {
   const expected = material(info.filament_type);
   const expectedColor = color(info.filament_color);
@@ -35,12 +44,12 @@ export function assessFilament(info: SliceInfo, status?: PrinterStatus, selected
     }
   }
   const matches = [...trays].filter(([, reports]) => expected && expectedColor && reports.length === 1 &&
-    reports[0].material === expected && reports[0].color === expectedColor).map(([slot]) => slot).sort((a, b) => a - b);
+    reports[0].material === expected && sameColour(reports[0].color, expectedColor)).map(([slot]) => slot).sort((a, b) => a - b);
   const slot = selected ?? (matches.length === 1 ? matches[0] : undefined);
   const reports = slot === undefined ? undefined : trays.get(slot);
   const tray = reports?.length === 1 ? reports[0] : undefined;
   const mismatch = (expected && tray?.material && expected !== tray.material) ||
-    (expectedColor && tray?.color && expectedColor !== tray.color);
+    (expectedColor && tray?.color && !sameColour(expectedColor, tray.color));
   const estimate = typeof info.estimated_g === "number" && Number.isFinite(info.estimated_g) && info.estimated_g > 0 ? info.estimated_g : undefined;
   const shortage = estimate !== undefined && remaining !== undefined && remaining < estimate;
   const guidance = slot === undefined

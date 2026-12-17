@@ -60,7 +60,7 @@ preview highlights partly supported triangles in full.
 
 ### 03 · Confirm, print and watch
 
-Run `preview_plate` to see the selected plate. Confirm the printer, material, chosen AMS tray and a clear bed before using `print_file`. Once a job starts, check progress, alerts and available camera stills in the assistant, or switch to Handy.
+Run `preflight_print` to see the selected plate, the matched AMS tray and a filament check. `print_file` only accepts the `preview_id` that preview returns, for the same file, printer, plate and tray, once, within 10 minutes. Nothing prints that wasn't sliced and shown first, even if your client auto-approves tool calls. Confirm the printer, material, tray and a clear bed before sending. Once a job starts, check progress, alerts and available camera stills in the assistant, or switch to Handy.
 
 - **Check the spool:** `preflight_print` previews a sliced plate and suggests a tray only if the printer reports one matching material and colour. Supply `remaining_g` and an explicit tray to compare your estimate of net filament left with the slicer's estimate. Without both weights, sufficiency is unknown.
 - **Make another:** `save_print_recipe` keeps a local copy of the exact sliced 3MF, selected plate, printer and previous tray. `list_print_recipes` finds saved names. `prepare_reprint` checks the archived file and current AMS before showing a new preview. Keep separate names for different versions.
@@ -75,7 +75,7 @@ These checks and recipes support single-filament plates. They never upload or st
 | Area | Tools |
 | --- | --- |
 | Models | `makerworld_search`, `makerworld_model`, `makerworld_download`, `analyze_model` |
-| Slicing and printing | `slice_for_print`, `preview_plate`, `print_file`; `start_print` and `start_prints` for SD files in LAN mode |
+| Slicing and printing | `slice_for_print`, `preview_plate`, `preflight_print`, `print_file`; `start_print` and `start_prints` for SD files in LAN mode |
 | Monitoring | `get_status`, `get_version`, `print_history`, `camera_snapshot`, `check_bed_clear`, `bed_inspection_capabilities` |
 | Control | `pause_print`, `resume_print`, `stop_print`, `set_light`; additional hardware, AMS and G-code controls in LAN mode |
 | Files and fleet | `list_files`, `upload_file`, `download_file`, `delete_file`, `list_printers`, `add_printer`, `remove_printer`, `reconnect_printer` |

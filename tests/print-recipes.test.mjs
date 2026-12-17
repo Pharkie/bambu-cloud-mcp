@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { assessFilament } from '../dist/print-preflight.js';
+import { assessFilament, sameColour } from '../dist/print-preflight.js';
 import { PrintRecipes } from '../dist/print-recipes.js';
 import { registerCloudTools } from '../dist/tools/cloud.js';
 
@@ -20,6 +20,17 @@ test('matching requires one recent, unambiguous material AND colour match', () =
   assert.equal(assessFilament(slice, report([valid, valid])).slot, undefined);
   assert.equal(assessFilament({ filament_type: 'ABS' }, report([valid])).slot, undefined);
   assert.equal(assessFilament(slice, report([tray('0', 'PLA')]), 0).mismatch, true);
+});
+
+test('colours a shade apart count as the same filament, real differences do not', () => {
+  assert.equal(sameColour('#151515', '#161616'), true);
+  assert.equal(sameColour('#00AE42', '#00AE42'), true);
+  assert.equal(sameColour('#151515', '#FFFFFF'), false);
+  assert.equal(sameColour('#00AE42', '#00C442'), false);
+  assert.equal(sameColour(undefined, '#000000'), false);
+  const black = { filament_type: 'ABS', filament_color: '#151515', estimated_g: 60 };
+  assert.equal(assessFilament(black, report([tray('0', 'ABS', '161616FF')])).slot, 0);
+  assert.equal(assessFilament(black, report([tray('0', 'ABS', '161616FF')]), 0).mismatch, false);
 });
 
 test('weight check uses supplied net grams, including a known-empty spool', () => {
@@ -65,13 +76,29 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
   assert.match(next.text, /Estimated filament: 12\.5 g/);
   assert.match(next.text, /Nothing was uploaded or started/);
   assert.match(next.text, new RegExp(saved.sha256));
+  // print_file only takes a preview_id issued for these exact options, once
+  const issued = JSON.parse(next.text.match(/Review these print options: (\{.*\})/)[1]);
+  assert.match(issued.preview_id, /^[0-9a-f-]{36}$/);
+  const send = (extra) => invoke('print_file', { file: issued.file, plate: 2, ams_slot: 3, ...extra });
+  assert.match((await send({})).text, /Run preflight_print first/);
+  assert.match((await send({ preview_id: 'made-up' })).text, /Run preflight_print first/);
+  assert.match((await send({ preview_id: issued.preview_id, ams_slot: 0 })).text, /differ from the preview/);
+  assert.match((await send({ preview_id: issued.preview_id })).text, /Run preflight_print first/, 'a preview_id works once');
+  const again = JSON.parse((await invoke('prepare_reprint', { name: 'hook-v1' })).text.match(/Review these print options: (\{.*\})/)[1]);
+  assert.notEqual(again.preview_id, issued.preview_id);
+  const original = await readFile(again.file);
+  await writeFile(again.file, 'edited after preview');
+  assert.equal((await send({ preview_id: again.preview_id })).error, true, 'a file edited after the preview is refused');
+  await writeFile(again.file, original);
   const short = await invoke('prepare_reprint', { name: 'hook-v1', ams_slot: 3, remaining_g: 5 });
   assert.match(short.text, /Estimated shortage/);
   assert.doesNotMatch(short.text, /Review these print options/);
+  assert.match(short.text, /Only after checking the warning above with the user: preview_id [0-9a-f-]{36}/, 'an explicitly chosen tray can still be sent after the warning');
   status = report([tray('1'), tray('3')]);
   const ambiguous = await invoke('prepare_reprint', { name: 'hook-v1' });
   assert.match(ambiguous.text, /Several trays match/);
   assert.doesNotMatch(ambiguous.text, /Review these print options/);
+  assert.doesNotMatch(ambiguous.text, /preview_id/, 'no tray chosen, nothing to send');
   assert.equal((await invoke('prepare_reprint', { name: 'hook-v1', remaining_g: 8 })).error, true);
   assert.match((await invoke('print_file', { file: saved.file, plate: 2, ams_slot: 3, expected_sha256: '0'.repeat(64) })).text, /Nothing was submitted/);
   await writeFile(saved.file, 'changed archived copy');

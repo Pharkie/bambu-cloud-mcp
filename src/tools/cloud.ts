@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { execFile } from "child_process";
 import * as fs from "fs";
@@ -162,6 +163,19 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
   const plateIndex = z.number().int().min(1).safe();
   const errorResult = (error: unknown) => ({ ...text(error instanceof Error ? error.message : "Could not prepare print."), isError: true });
 
+  // print_file only accepts a preview_id that preflight_print/prepare_reprint issued for this exact file,
+  // printer, plate and tray, within PREVIEW_TTL_MS, once. Nothing prints that was not sliced and shown first,
+  // whatever the client's approval settings.
+  const PREVIEW_TTL_MS = 10 * 60 * 1000;
+  const previews = new Map<string, { file: string; sha256: string; printer: string; plate: number; ams_slot: number; expires: number }>();
+  const issuePreview = async (file: string, printer: string, plate: number, ams_slot: number) => {
+    const now = Date.now();
+    for (const [k, v] of previews) if (v.expires <= now) previews.delete(k);
+    const id = randomUUID();
+    previews.set(id, { file, sha256: await fileSha256(file), printer, plate, ams_slot, expires: now + PREVIEW_TTL_MS });
+    return id;
+  };
+
   async function preflight(args: { file: string; printer?: string; plate?: number; ams_slot?: number; remaining_g?: number },
     saved?: { name: string; original: string; sha256: string; ams_slot: number }) {
     const { file, printer, plate = 1, ams_slot, remaining_g } = args;
@@ -176,6 +190,10 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
     const supply = check.estimate === undefined || remaining_g === undefined ? "Enough filament: unknown."
       : check.shortage ? `Estimated shortage: ${remaining_g} g available. Swap or refill the spool before sending.`
       : `${remaining_g} g available by your estimate. Allow extra for waste and measurement error.`;
+    const reviewable = !(check.slot === undefined || check.shortage || check.mismatch);
+    // a tray the user picked explicitly can still be sent after they have checked the warning shown here
+    const preview_id = check.slot !== undefined && (reviewable || ams_slot !== undefined)
+      ? await issuePreview(abs, conn.config.id, plate, check.slot) : undefined;
     const summary = [
       ...(saved ? [`Recipe: ${saved.name} · previous tray: ${slotLabel(saved.ams_slot)} (rechecked below)`] : []),
       `File: ${saved?.original ?? path.basename(abs)} · plate ${plate}`,
@@ -183,7 +201,9 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       `Slice: ${info.model_id || "model not declared"} · ${check.expected ?? "material unknown"} · ${check.expectedColor ?? "colour unknown"}`,
       ...(check.slot === undefined ? [] : [`${ams_slot === undefined ? "Suggested" : "Selected"} tray: ${slotLabel(check.slot)} (index ${check.slot}) · reported ${check.tray?.material ?? "unknown material"} · ${check.tray?.color ?? "unknown colour"}`]),
       check.guidance, weight, supply, "Nothing was uploaded or started. Confirm the tray, physical spool and clear bed before sending.",
-      ...(check.slot === undefined || check.shortage || check.mismatch ? [] : [`Review these print options: ${JSON.stringify({ file: abs, printer: conn.config.id, plate, ams_slot: check.slot, ...(saved ? { expected_sha256: saved.sha256, name: saved.name } : {}) })}`]),
+      ...(!reviewable ? [] : [`Review these print options: ${JSON.stringify({ file: abs, printer: conn.config.id, plate, ams_slot: check.slot, preview_id, ...(saved ? { expected_sha256: saved.sha256, name: saved.name } : {}) })}`,
+        "The preview_id works once, for these exact options, for 10 minutes."]),
+      ...(reviewable || !preview_id ? [] : [`Only after checking the warning above with the user: preview_id ${preview_id} (once, these exact options, 10 minutes).`]),
     ].join("\n");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bambu-preflight-"));
     try {
@@ -337,7 +357,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
   // ---------------------------------------------------------------- printing (cloud mode)
   server.tool(
     "print_file",
-    "Submit one sliced .3mf plate to a Bambu printer in cloud mode using one AMS tray. Run preflight_print with the same file, printer, plate and tray, then confirm the selection and a clear bed with the user. Submission is not confirmation that printing started. Stop via Handy or the printer screen.",
+    "Submit one sliced .3mf plate to a Bambu printer in cloud mode using one AMS tray. Requires the preview_id from preflight_print (or prepare_reprint) for the same file, printer, plate and tray; it works once and expires after 10 minutes. Confirm the selection and a clear bed with the user first. Submission is not confirmation that printing started. Stop via Handy or the printer screen.",
     {
       file: z.string().describe("Absolute path of a sliced .3mf (from slice_for_print)"),
       printer: z.string().optional().describe("Printer ID (omit if only one)"),
@@ -347,12 +367,23 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       timelapse: z.boolean().optional().describe("Default false"),
       name: z.string().optional().describe("Job name in the app/history (default: file name)"),
       expected_sha256: z.string().regex(/^[a-f0-9]{64}$/).optional().describe("Use the fingerprint returned by prepare_reprint"),
+      preview_id: z.string().describe("preview_id returned by preflight_print or prepare_reprint for these exact options"),
     },
-    async ({ file, printer, ams_slot, plate, bed_leveling, timelapse, name, expected_sha256 }) => {
+    async ({ file, printer, ams_slot, plate, bed_leveling, timelapse, name, expected_sha256, preview_id }) => {
       const abs = path.resolve(file);
       try {
         await inspectSlice(abs, plate ?? 1);
         if (expected_sha256 && await fileSha256(abs) !== expected_sha256) throw new Error("The print file changed after the recipe preview. Nothing was submitted.");
+        const shown = typeof preview_id === "string" ? previews.get(preview_id) : undefined;
+        if (shown) previews.delete(preview_id);  // single use, even if the checks below fail
+        if (!shown || shown.expires <= Date.now()) {
+          throw new Error("Run preflight_print first and pass its preview_id (it works once and expires after 10 minutes). Nothing was submitted.");
+        }
+        const target = one(fleet, printer).config.id;
+        if (shown.file !== abs || shown.printer !== target || shown.plate !== (plate ?? 1) || shown.ams_slot !== (ams_slot ?? 0)) {
+          throw new Error("These options differ from the preview (file, printer, plate or tray). Run preflight_print again. Nothing was submitted.");
+        }
+        if (await fileSha256(abs) !== shown.sha256) throw new Error("The print file changed after the preview. Run preflight_print again. Nothing was submitted.");
       } catch (error) { return errorResult(error); }
       const agent = getCloudAgent();
       if (!agent) return text("Cloud agent unavailable: build agent/ and install Bambu Studio (Flatpak) signed in. See README.");
