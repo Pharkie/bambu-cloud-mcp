@@ -55,6 +55,14 @@ export interface PrinterStatus {
   };
 
 
+  /** External spool holders: ids 254 and 255 on dual-extruder printers. */
+  vir_slot?: Array<{
+    id: string;
+    tray_color?: string;
+    tray_type?: string;
+    tray_sub_brands?: string;
+  }>;
+
   lights_report?: Array<{
     node: string;
     mode: string;
