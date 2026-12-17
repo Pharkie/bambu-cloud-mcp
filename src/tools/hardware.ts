@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { FleetManager } from "../fleet-manager.js";
+import { effectiveModel } from "../bed-inspection-models.js";
 
 const SPEED_PROFILES: Record<string, number> = {
   silent: 1,
@@ -93,7 +94,7 @@ export function registerHardwareTools(
         // printer reports one, so it works without the model being set in the config.
         if (node === "chamber_light") {
           const lights: any[] = (conn.mqtt.getCachedStatus() as any)?.lights_report ?? [];
-          const model = (conn.config.model || "").toUpperCase();
+          const model = (effectiveModel(conn.config) || "").toUpperCase();
           if (lights.some((l) => l?.node === "chamber_light2") || model.startsWith("H2")) {
             await conn.mqtt.setLED(mode, "chamber_light2");
           }

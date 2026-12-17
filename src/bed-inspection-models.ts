@@ -20,6 +20,11 @@ const models = [
   ['32X', 'N10', 'H3C', 'core_xy'],
 ] as const;
 
+/** The configured model, or the one implied by the serial number when none is set. */
+export function effectiveModel(config: { model?: string; serialNumber?: string }): string | undefined {
+  return config.model?.trim() || inspectionProfile(config.serialNumber).model || undefined;
+}
+
 export function inspectionProfile(serial: string | undefined) {
   // Never infer a motion profile from a user-visible name or a partial serial.
   const match = serial && /^[A-Z0-9]{15}$/.test(serial)

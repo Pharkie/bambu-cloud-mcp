@@ -1,4 +1,5 @@
 import { BambuMQTTClient } from "./mqtt-client.js";
+import { effectiveModel } from "./bed-inspection-models.js";
 import type { PrinterConfig, PrinterStatus } from "./types.js";
 
 export interface PrinterConnection {
@@ -22,7 +23,7 @@ export class FleetManager {
       username: "bblp",
       password: config.accessCode,
       deviceId: config.serialNumber,
-      model: config.model,
+      model: effectiveModel(config),
     });
 
     await mqttClient.connect();

@@ -8,6 +8,7 @@ import {
   getConfigPath,
 } from "../config.js";
 import type { PrinterConfig } from "../types.js";
+import { effectiveModel } from "../bed-inspection-models.js";
 
 const PRINTER_ID_PARAM = z
   .string()
@@ -180,7 +181,8 @@ export function registerManagementTools(
         lines.push(`## ${p.name} (\`${p.id}\`)`);
         lines.push(`- **Host:** ${p.host}`);
         lines.push(`- **Serial:** ${p.serialNumber}`);
-        lines.push(`- **Model:** ${p.model || "Unknown"}`);
+        const guessed = p.model ? undefined : effectiveModel(p);
+        lines.push(`- **Model:** ${p.model || (guessed ? `${guessed} (from the serial number)` : "Unknown")}`);
         lines.push(`- **Status:** ${status}`);
         lines.push("");
       }
