@@ -17,7 +17,7 @@ Find a model on MakerWorld, check how it will print, slice it with your Bambu St
 
 ## Quick start
 
-On **Linux**, install Bambu Studio from Flathub and sign in. You’ll also need Node.js 18+, `make`, `g++`, `curl`, `ffmpeg`, and Python 3 with Pillow.
+On **Linux**, install Bambu Studio from Flathub and sign in. You’ll also need Node.js 18+, `make`, `g++`, `curl`, `unzip`, `ffmpeg`, and Python 3 with Pillow.
 
 ```bash
 git clone https://github.com/abdel-darwish-27/bambu-cloud-mcp.git
