@@ -7,6 +7,7 @@ import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { FleetManager, PrinterConnection } from "../fleet-manager.js";
+import { inspectionProfile } from "../bed-inspection-models.js";
 import { CloudAgentStartupError, getCloudAgent } from "../cloud-agent.js";
 import { describePrintResult } from "../print-result.js";
 import { assessFilament, slotLabel, type SliceInfo } from "../print-preflight.js";
@@ -87,7 +88,32 @@ async function inspectSlice(file: string, plate: number): Promise<SliceInfo> {
   return JSON.parse(checked.out);
 }
 
-export function registerCloudTools(server: McpServer, fleet: FleetManager, recipes = new PrintRecipes()): void {
+async function captureLiveFrame(config: PrinterConnection["config"], timeoutMs = 12000): Promise<Content | null> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bambu-live-"));
+  const out = path.join(dir, "frame.jpg");
+  try {
+    const studioCapture = process.env.BAMBU_STUDIO_CAMERA_CAPTURE;
+    let live: Awaited<ReturnType<typeof run>>;
+    if (studioCapture && config.id === process.env.BAMBU_STUDIO_CAMERA_PRINTER) {
+      if (!path.isAbsolute(studioCapture)) return null;
+      live = await run(studioCapture, [out], 12000);
+    } else {
+      const url = `rtsps://bblp:${encodeURIComponent(config.accessCode)}@${config.host}:322/streaming/live/1`;
+      live = await run("ffmpeg", ["-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "4000000", "-y", "-i", url,
+        "-frames:v", "1", "-q:v", "3", out], timeoutMs);
+    }
+    if (live.code !== 0 || !fs.existsSync(out)) return null;
+    const frame = fs.lstatSync(out);
+    if (!frame.isFile() || frame.size < 100 || frame.size > 8 * 1024 * 1024) return null;
+    const bytes = fs.readFileSync(out);
+    if (bytes.length < 100 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9) return null;
+    return { type: "image", data: bytes.toString("base64"), mimeType: "image/jpeg" };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export function registerCloudTools(server: McpServer, fleet: FleetManager, recipes = new PrintRecipes(), liveFrame = captureLiveFrame): void {
   const remainingGrams = z.number().finite().nonnegative().optional().describe("Measured or estimated net filament grams remaining on the explicitly selected spool (exclude spool weight)");
   const trayIndex = z.number().int().min(0).max(15);
   const plateIndex = z.number().int().min(1).safe();
@@ -337,6 +363,102 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
   );
 
   // ---------------------------------------------------------------- camera
+  const inspectionInProgress = new Set<string>();
+  const uncertainHome = new Set<string>();
+  server.registerTool("bed_inspection_capabilities", {
+    description: "Read-only model and bed-inspection capabilities. A candidate axis describes mechanics, not permission to move. Camera setup is not proof that a live feed is available.",
+    inputSchema: { printer: z.string().optional() },
+    annotations: { readOnlyHint: true },
+  }, async ({ printer }) => {
+    const { config } = one(fleet, printer);
+    const { supervised_home_candidate, ...profile } = inspectionProfile(config.serialNumber);
+    const cameraConfigured = path.isAbsolute(process.env.BAMBU_STUDIO_CAMERA_CAPTURE ?? "") && process.env.BAMBU_STUDIO_CAMERA_PRINTER === config.id;
+    const homeConfigured = cameraConfigured && path.isAbsolute(process.env.BAMBU_STUDIO_HOME_INSPECT ?? "");
+    const capabilities = { ...profile, studio_camera_adapter_configured: cameraConfigured,
+      supervised_home: !supervised_home_candidate ? "unsupported" : homeConfigured ? "experimental_configured" : "not_configured" };
+    return { ...text(JSON.stringify(capabilities)), structuredContent: capabilities };
+  });
+  server.registerTool("home_and_inspect_bed", {
+    description: "Supervised X1 inspection. With the operator present at the printer and explicitly confirming that the chamber and travel path are clear NOW, use an opt-in Studio adapter to home if needed, verify fresh Z telemetry, then return a live frame. Never a way to check an uncleared chamber, never starts a print, and never jogs upward after homing. Use check_bed_clear for read-only inspection.",
+    inputSchema: { printer: z.string().optional(), operator_confirmed_safe_to_home: z.literal(true) },
+    annotations: { readOnlyHint: false, idempotentHint: false, destructiveHint: true },
+  }, async ({ printer, operator_confirmed_safe_to_home }) => {
+    const { config, mqtt } = one(fleet, printer);
+    const result = (home: string, message: string, image: Content | null = null) => ({
+      structuredContent: { home, bed_clearance: "unknown", evidence: image?.type === "image" ? "live_frame" : "unavailable" },
+      content: image?.type === "image" ? [...text(message).content, image] : text(message).content,
+    });
+    const exe = process.env.BAMBU_STUDIO_HOME_INSPECT;
+    if (!inspectionProfile(config.serialNumber).supervised_home_candidate) {
+      return result("not_requested", "No validated homing profile for this printer model. Use check_bed_clear for live, read-only inspection. No motion requested.");
+    }
+    if (!operator_confirmed_safe_to_home || !exe || !path.isAbsolute(exe) ||
+        !path.isAbsolute(process.env.BAMBU_STUDIO_CAMERA_CAPTURE ?? "") || process.env.BAMBU_STUDIO_CAMERA_PRINTER !== config.id) {
+      return result("not_requested", "Supervised home inspection is not enabled for this printer. No motion requested.");
+    }
+    if (inspectionInProgress.has(config.id) || uncertainHome.has(config.id)) {
+      return result("blocked", "An inspection is running or a previous home was not verified. Check the printer physically before resetting the server. No motion requested.");
+    }
+    inspectionInProgress.add(config.id);
+    try {
+      const safeState = async () => {
+        const since = Date.now();
+        const s = await mqtt.requestInspectionStatus().catch(() => null);
+        if (!s || !s._cached_at) return null;
+        const at = Date.parse(s._cached_at);
+        if (!Number.isFinite(at) || at < since || at > Date.now() || Date.now() - at > 5000 ||
+            !["IDLE", "FINISH"].includes(s.gcode_state ?? "") || s.print_error !== 0 ||
+            s.nozzle_target_temper !== 0 || s.bed_target_temper !== 0 ||
+            !Number.isInteger(s.home_flag) || s.home_flag === 0) return null;
+        return s;
+      };
+      const before = await safeState();
+      if (!before) return result("not_requested", "No fresh idle X1 axis status with heaters off. No motion requested.");
+      const homed = (Number(before.home_flag) & 4) !== 0;
+      if (!homed) {
+        const baseline = await liveFrame(config).catch(() => null);
+        if (baseline?.type !== "image") return result("not_requested", "The live camera is unavailable. No motion requested.");
+        const dispatch = await safeState();
+        if (!dispatch || (Number(dispatch.home_flag) & 4) !== 0) return result("not_requested", "Printer state changed before dispatch. No motion requested.");
+        uncertainHome.add(config.id);
+        const issued = await run(exe, [config.id], 12000);
+        if (issued.code !== 0 || issued.out.trim() !== "HOME_REQUESTED") {
+          return result("unverified", "The home request was not verified; it may have been sent. Check the printer; do not retry automatically.");
+        }
+        let verified = false;
+        for (let i = 0; i < 5; i++) {
+          const s = await safeState();
+          if (s && (Number(s.home_flag) & 4) !== 0) { verified = true; break; }
+        }
+        if (!verified) return result("unverified", "The printer did not confirm a fresh, idle, homed Z state. Check it physically; do not retry automatically.");
+        uncertainHome.delete(config.id);
+      }
+      const image = await liveFrame(config).catch(() => null);
+      const summary = homed ? "Z already reported homed; no motion requested." : "Fresh printer telemetry confirmed Z homed.";
+      return result(homed ? "already_homed" : "verified", image?.type === "image"
+        ? `${summary} Inspect the live frame. If any usable area is hidden, bed clearance remains unknown. This is not permission to print.`
+        : `${summary} No fresh frame is available; bed clearance remains unknown.`, image);
+    } finally {
+      inspectionInProgress.delete(config.id);
+    }
+  });
+  server.registerTool("check_bed_clear", {
+    description: "Read-only pre-print camera check. Returns a live frame, never a recording or permission to print. Does not move the bed, change settings, or start a print.",
+    inputSchema: { printer: z.string().optional() },
+    annotations: { readOnlyHint: true },
+  }, async ({ printer }) => {
+    const { config } = one(fleet, printer);
+    const image = await liveFrame(config).catch(() => null);
+    const evidence = image?.type === "image" ? "live_frame" : "unavailable";
+    const message = evidence === "live_frame"
+      ? "Bed clearance is not confirmed. Inspect the whole plate. If any part is hidden, leave clearance unknown and check in person. A clear-looking frame is advisory, not authorization to print."
+      : "Bed clearance unknown: no live camera frame available. Previous recordings are not used. Ask for physical confirmation.";
+    return {
+      structuredContent: { bed_clearance: "unknown", evidence },
+      content: image?.type === "image" ? [...text(message).content, image] : text(message).content,
+    };
+  });
+
   server.tool(
     "camera_snapshot",
     "Take a still from the printer's chamber camera. Uses the live RTSPS stream if 'LAN Only Liveview' happens to be on; otherwise reads the camera recording the printer writes to its SD card while printing (X1 and H2 series, which keep chamber recordings in /ipcam; no setting change needed, a few seconds behind live). When the printer is idle it returns the last recorded frame and says how old it is.",
@@ -345,14 +467,11 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       const conn = one(fleet, printer);
       const out = path.join(os.tmpdir(), `bambu_cam_${Date.now()}.jpg`);
       const name = conn.config.name || conn.config.id;
-      // 1. live RTSPS (only answers when LAN Only Liveview is enabled)
-      const url = `rtsps://bblp:${conn.config.accessCode}@${conn.config.host}:322/streaming/live/1`;
-      const live = await run("ffmpeg", ["-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "4000000", "-y", "-i", url,
-        "-frames:v", "1", "-q:v", "3", out], 20000);
-      if (live.code === 0 && fs.existsSync(out)) {
-        return { content: [{ type: "text", text: `Live frame from ${name}.` }, imageFile(out)] as Content[] };
+      const live = await liveFrame(conn.config, 20000).catch(() => null);
+      if (live?.type === "image") {
+        return { content: [{ type: "text", text: `Live frame from ${name}.` }, live] as Content[] };
       }
-      // 2. the SD-card camera recording (works in cloud mode with default settings)
+      // SD-card recordings are useful for monitoring, never for a pre-print clearance check.
       const r = await new Promise<{ code: number; out: string; err: string }>((resolve) => {
         execFile("python3", [path.join(ROOT, "scripts", "camera_frame.py"), conn.config.host, out],
           { timeout: 90000, env: { ...process.env, BAMBU_ACCESS_CODE: conn.config.accessCode } },

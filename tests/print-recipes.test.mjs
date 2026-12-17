@@ -41,7 +41,10 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
   const store = new PrintRecipes(join(dir, 'recipes'));
   const tools = new Map();
   let status = report([tray('0')]);
-  registerCloudTools({ tool: (name, _description, _schema, handler) => tools.set(name, handler) }, {
+  registerCloudTools({
+    tool: (name, _description, _schema, handler) => tools.set(name, handler),
+    registerTool: (name, _config, handler) => tools.set(name, handler),
+  }, {
     resolvePrinters: (id) => {
       assert.ok(id === undefined || id === 'printer-1');
       return [{ config: { id: 'printer-1', name: 'Test printer' }, mqtt: { requestStatus: async () => status } }];
