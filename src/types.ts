@@ -41,6 +41,7 @@ export interface PrinterStatus {
       humidity: string;
       humidity_raw?: string;
       temp: string;
+      info?: string;
       tray?: Array<{
         id: string;
         tray_color?: string;
@@ -54,6 +55,7 @@ export interface PrinterStatus {
     tray_now?: string;
   };
 
+  aux?: string;
   /** External spool holders: ids 254 and 255 on dual-extruder printers. */
   vir_slot?: Array<{
     id: string;
@@ -81,6 +83,11 @@ export interface PrinterStatus {
         color_m?: string;
         p_t?: number;
       }>;
+    };
+    fila_switch?: {
+      in?: number[];
+      out?: number[];
+      stat?: number;
     };
   };
 
