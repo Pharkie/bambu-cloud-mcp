@@ -177,6 +177,10 @@ export class BambuMQTTClient {
     return ["H2D", "H2D PRO", "H2DPRO", "H2C", "H2S"].includes(model);
   }
 
+  sd3mfDirectory(path?: string): string {
+    return (path || (this.isH2D() ? "/" : "/cache/")).replace(/\/$/, "");
+  }
+
   private async sendCommand(
     command: string,
     params: Record<string, any> = {},
@@ -484,17 +488,16 @@ export class BambuMQTTClient {
   }): Promise<any> {
     const plate = options.plate || 1;
     const useAms = options.use_ams !== false;
+    if (useAms && !options.ams_mapping?.length) {
+      throw new Error("Set ams_mapping before starting an SD 3MF print with AMS enabled.");
+    }
     const amsMapping = options.ams_mapping || [0];
     const h2d = this.isH2D();
 
-    let url: string;
-    if (h2d) {
-      const dir = (options.path || "/").replace(/\/$/, "");
-      url = dir ? `ftp:///${dir}/${options.file}` : `ftp:///${options.file}`;
-    } else {
-      const dir = (options.path || "/cache/").replace(/\/$/, "");
-      url = `file:///sdcard${dir}/${options.file}`;
-    }
+    const dir = this.sd3mfDirectory(options.path);
+    const url = h2d
+      ? `ftp:///${dir ? `${dir}/` : ""}${options.file}`
+      : `file:///sdcard${dir}/${options.file}`;
 
     const params: Record<string, any> = {
       param: `Metadata/plate_${plate}.gcode`,

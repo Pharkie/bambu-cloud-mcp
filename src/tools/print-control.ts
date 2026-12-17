@@ -1,115 +1,79 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { FleetManager } from "../fleet-manager.js";
+import type { FleetManager, PrinterConnection } from "../fleet-manager.js";
 import { downloadFile } from "../ftp-client.js";
-import { execSync } from "child_process";
+import { execFile } from "child_process";
+import { promisify } from "util";
 import { tmpdir } from "os";
 import { join } from "path";
-import { unlinkSync, readFileSync } from "fs";
+import { mkdtemp, rm } from "fs/promises";
 import { getSigningMaterial, SETUP_HINT } from "../signing.js";
 
-interface PlateInfo {
-  plate: number;
-  filament_colors: string[];
-  filament_ids: number[];
-}
+const unzip = promisify(execFile);
 
-// Cache 3MF analysis results keyed by remote path to avoid re-downloading
-const plateInfoCache = new Map<string, { info: PlateInfo; timestamp: number }>();
-const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
-
-/**
- * Detect which plate has gcode and read its filament metadata from the 3MF.
- * Results are cached to avoid redundant downloads when printing the same
- * file across multiple printers.
- */
-async function detect3mfInfo(
-  host: string,
-  accessCode: string,
-  remotePath: string,
-): Promise<PlateInfo | undefined> {
-  // Check cache first (keyed by filename, not host, since plate info is the same)
-  const cacheKey = remotePath;
-  const cached = plateInfoCache.get(cacheKey);
-  if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-    return cached.info;
+/** Resolve the plate and AMS mapping before either SD print tool submits a job. */
+export async function resolveSdPrint(
+  conn: PrinterConnection,
+  job: { file: string; path?: string; plate?: number; ams_mapping?: number[]; use_ams?: boolean },
+  download = downloadFile,
+): Promise<{ plate?: number; ams_mapping?: number[] }> {
+  const { file, path, plate, ams_mapping, use_ams } = job;
+  if (!file.toLowerCase().endsWith(".3mf")) return { plate, ams_mapping };
+  if (plate !== undefined && (!Number.isSafeInteger(plate) || plate < 1)) {
+    throw new Error("Set plate to a positive whole number.");
   }
+  if (ams_mapping && (ams_mapping.length === 0 || ams_mapping.some((slot) => !Number.isSafeInteger(slot) || slot < -1))) {
+    throw new Error("Set ams_mapping to a non-empty array of tray numbers or -1.");
+  }
+  const needsMapping = use_ams !== false && ams_mapping === undefined;
+  if (plate !== undefined && !needsMapping) return { plate, ams_mapping };
 
-  const tmp = join(tmpdir(), `bambu-mcp-${Date.now()}.3mf`);
+  // The path alone does not identify a file across printers or after a replacement.
+  const dir = await mkdtemp(join(tmpdir(), "bambu-mcp-"));
+  const archive = join(dir, "plate.3mf");
   try {
-    await downloadFile(host, accessCode, remotePath, tmp);
-    const output = execSync(`unzip -l "${tmp}"`, { encoding: "utf-8" });
-    const matches = output.matchAll(/Metadata\/plate_(\d+)\.gcode\b/g);
-    const plates = Array.from(matches, (m) => parseInt(m[1], 10)).sort(
-      (a, b) => a - b,
-    );
-    if (plates.length === 0) return undefined;
-
-    const plate = plates[0];
-    let filamentColors: string[] = [];
-    let filamentIds: number[] = [];
-
+    let resolvedPlate: number;
     try {
-      const json = execSync(`unzip -p "${tmp}" "Metadata/plate_${plate}.json"`, {
-        encoding: "utf-8",
+      const remotePath = `${conn.mqtt.sd3mfDirectory(path)}/${file}`;
+      await download(conn.config.host, conn.config.accessCode, remotePath, archive);
+      const { stdout } = await unzip("unzip", ["-Z1", archive]);
+      const plates = stdout.split(/\r?\n/).flatMap((entry) => {
+        const match = /^Metadata\/plate_([1-9]\d*)\.gcode$/.exec(entry);
+        return match && Number.isSafeInteger(Number(match[1])) ? [Number(match[1])] : [];
       });
-      const meta = JSON.parse(json);
-      filamentColors = meta.filament_colors || [];
-      filamentIds = meta.filament_ids || [];
-    } catch {}
+      resolvedPlate = plate ?? Math.min(...plates);
+      if (!plates.includes(resolvedPlate)) throw new Error("No matching sliced plate");
+    } catch {
+      throw new Error("Could not verify the sliced 3MF plate on the printer. Check the SD path and plate number before retrying.");
+    }
+    if (!needsMapping) return { plate: resolvedPlate, ams_mapping };
 
-    const info = { plate, filament_colors: filamentColors, filament_ids: filamentIds };
-    plateInfoCache.set(cacheKey, { info, timestamp: Date.now() });
-    return info;
-  } catch {
-    return undefined;
-  } finally {
     try {
-      unlinkSync(tmp);
-    } catch {}
-  }
-}
-
-/**
- * Build ams_mapping by matching filament colors from the 3MF against
- * the printer's AMS tray colors. Returns an array where each index
- * corresponds to a slicer filament slot, and the value is the global
- * AMS tray index (AMS0: 0-3, AMS1: 4-7, etc.).
- */
-function buildAmsMapping(
-  filamentColors: string[],
-  filamentIds: number[],
-  amsStatus: any,
-): number[] | undefined {
-  if (!amsStatus?.ams || !Array.isArray(amsStatus.ams)) return undefined;
-  if (filamentColors.length === 0 || filamentIds.length === 0) return undefined;
-
-  // Build a flat list of { globalIndex, color } from all AMS trays
-  const trays: { globalIndex: number; color: string }[] = [];
-  for (const ams of amsStatus.ams) {
-    const amsIdx = parseInt(ams.id, 10);
-    for (const tray of ams.tray || []) {
-      const trayIdx = parseInt(tray.id, 10);
-      const globalIndex = amsIdx * 4 + trayIdx;
-      // tray_color is "RRGGBBAA", filament_colors are "#RRGGBB"
-      const color = (tray.tray_color || "").substring(0, 6).toUpperCase();
-      trays.push({ globalIndex, color });
+      const { stdout } = await unzip("unzip", ["-p", archive, `Metadata/plate_${resolvedPlate}.json`]);
+      const { filament_colors: colors, filament_ids: ids } = JSON.parse(stdout);
+      if (!Array.isArray(colors) || !Array.isArray(ids) || !ids.length || colors.length !== ids.length ||
+          ids.some((id) => !Number.isInteger(id) || id < 0 || id > 255) || new Set(ids).size !== ids.length) {
+        throw new Error("Invalid filament metadata");
+      }
+      const trays = conn.mqtt.getCachedStatus().ams?.ams ?? [];
+      const mapping = Array<number>(Math.max(...ids) + 1).fill(-1);
+      for (const [index, color] of colors.entries()) {
+        if (typeof color !== "string" || !/^#[\da-f]{6}$/i.test(color)) throw new Error("Invalid filament color");
+        const matches = trays.flatMap((unit) => (unit.tray ?? []).flatMap((tray) => {
+          if (tray.tray_color?.slice(0, 6).toUpperCase() !== color.slice(1).toUpperCase() ||
+              !/^\d+$/.test(unit.id) || !/^[0-3]$/.test(tray.id)) return [];
+          return [Number(unit.id) * 4 + Number(tray.id)];
+        }));
+        if (matches.length !== 1 || !Number.isSafeInteger(matches[0])) throw new Error("No unique matching tray");
+        mapping[ids[index]] = matches[0];
+      }
+      return { plate: resolvedPlate, ams_mapping: mapping };
+    } catch {
+      throw new Error(`Could not auto-detect the AMS mapping for plate ${resolvedPlate}. Set ams_mapping explicitly before retrying.`);
     }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
-
-  // For each filament color in the 3MF, find the matching AMS tray
-  const maxId = Math.max(...filamentIds);
-  const mapping = Array.from({ length: maxId + 1 }, (_, i) => i);
-
-  for (let i = 0; i < filamentColors.length; i++) {
-    const needed = filamentColors[i].replace("#", "").toUpperCase();
-    const match = trays.find((t) => t.color === needed);
-    if (match && i < filamentIds.length) {
-      mapping[filamentIds[i]] = match.globalIndex;
-    }
-  }
-
-  return mapping;
 }
 
 /** Pause, resume and stop share one helper: a clear message when signing has not been set up. */
@@ -132,6 +96,7 @@ async function controlPrint(fleet: FleetManager, printer: string | undefined, co
 export function registerPrintControlTools(
   server: McpServer,
   fleet: FleetManager,
+  download = downloadFile,
 ): void {
   server.tool(
     "pause_print",
@@ -191,12 +156,12 @@ export function registerPrintControlTools(
       plate: z
         .number()
         .optional()
-        .describe("Plate number for .3mf files (1-based, default: 1)"),
+        .describe("Plate number for .3mf files (1-based; auto-detect when omitted)"),
       ams_mapping: z
         .array(z.number())
         .optional()
         .describe(
-          "AMS slot mapping array. Index = color in file, value = AMS slot (0-3) or -1 for external spool. Default: [0]",
+          "AMS slot mapping array. Index = filament slot in the file, value = AMS tray number or -1 for external spool. Required if AMS mapping cannot be auto-detected.",
         ),
       bed_type: z
         .enum(["auto", "cool_plate", "eng_plate", "hot_plate", "textured_plate"])
@@ -247,37 +212,12 @@ export function registerPrintControlTools(
       nozzle_offset_cali,
     }) => {
       return fleet.executeOnPrinters(printer, async (conn) => {
-        // Auto-detect plate and AMS mapping for 3MF files when not specified
-        let resolvedPlate = plate;
-        let resolvedAmsMapping = ams_mapping;
-        const needs3mfDetection =
-          file.toLowerCase().endsWith(".3mf") && (!plate || !ams_mapping);
-        if (needs3mfDetection) {
-          const remotePath = `${(path || "/").replace(/\/$/, "")}/${file}`;
-          const info = await detect3mfInfo(
-            conn.config.host,
-            conn.config.accessCode,
-            remotePath,
-          );
-          if (info) {
-            if (!plate) resolvedPlate = info.plate;
-            if (!ams_mapping) {
-              // Match filament colors from 3MF to printer's AMS trays
-              const status = conn.mqtt.getCachedStatus();
-              resolvedAmsMapping = buildAmsMapping(
-                info.filament_colors,
-                info.filament_ids,
-                status.ams,
-              );
-            }
-          }
-        }
+        const resolved = await resolveSdPrint(conn, { file, path, plate, ams_mapping, use_ams }, download);
 
         const result = await conn.mqtt.printFile({
           file,
           path,
-          plate: resolvedPlate,
-          ams_mapping: resolvedAmsMapping,
+          ...resolved,
           bed_type,
           bed_leveling,
           flow_cali,
@@ -315,10 +255,11 @@ export function registerPrintControlTools(
               .optional()
               .describe("Directory path (e.g. '/', '/cache/')"),
             plate: z.number().optional().describe("Plate number (1-based)"),
+            use_ams: z.boolean().optional().describe("Use AMS for filament. Default: true"),
             ams_mapping: z
               .array(z.number())
               .optional()
-              .describe("AMS slot mapping array"),
+              .describe("AMS slot mapping array. Required if AMS mapping cannot be auto-detected."),
           }),
         )
         .describe("Array of print jobs to start in parallel"),
@@ -333,36 +274,13 @@ export function registerPrintControlTools(
             );
           }
 
-          let resolvedPlate = job.plate;
-          let resolvedAmsMapping = job.ams_mapping;
-          const needs3mfDetection =
-            job.file.toLowerCase().endsWith(".3mf") &&
-            (!job.plate || !job.ams_mapping);
-          if (needs3mfDetection) {
-            const remotePath = `${(job.path || "/").replace(/\/$/, "")}/${job.file}`;
-            const info = await detect3mfInfo(
-              conn.config.host,
-              conn.config.accessCode,
-              remotePath,
-            );
-            if (info) {
-              if (!job.plate) resolvedPlate = info.plate;
-              if (!job.ams_mapping) {
-                const status = conn.mqtt.getCachedStatus();
-                resolvedAmsMapping = buildAmsMapping(
-                  info.filament_colors,
-                  info.filament_ids,
-                  status.ams,
-                );
-              }
-            }
-          }
+          const resolved = await resolveSdPrint(conn, job, download);
 
           const result = await conn.mqtt.printFile({
             file: job.file,
             path: job.path,
-            plate: resolvedPlate,
-            ams_mapping: resolvedAmsMapping,
+            ...resolved,
+            use_ams: job.use_ams,
           });
           const resultStr = JSON.stringify(result);
           const isFail =
