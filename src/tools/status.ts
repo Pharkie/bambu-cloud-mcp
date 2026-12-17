@@ -190,7 +190,79 @@ function formatStatusMarkdown(
 
   lines.push(...formatExternalSpoolLines(status));
 
+  lines.push(...formatNozzleLines(status));
+
   return lines.join("\n");
+}
+
+/** Rack slots report nozzle ids from 16 up (16 = slot 1). */
+const RACK_BASE_ID = 16;
+
+/** Extruder 0 is the main (right) one, 1 the deputy (left), as in Bambu Studio. */
+const EXTRUDER_NAMES: Record<number, string> = { 0: "Right", 1: "Left" };
+
+const NOZZLE_FLOW: Record<string, string> = {
+  S: "standard flow", A: "standard flow", X: "standard flow",
+  H: "high flow", E: "high flow", B: "high flow",
+};
+const NOZZLE_MATERIAL: Record<string, string> = {
+  "00": "stainless steel", "01": "hardened steel", "05": "tungsten carbide",
+};
+
+/**
+ * Decode a nozzle type code such as "HS01" the way Bambu Studio does
+ * (DevNozzleSystem s_parse_nozzle_type): character 1 is the flow type,
+ * characters 2-3 the material. Unknown parts fall back to the raw code.
+ */
+export function describeNozzleType(type: string): string {
+  const flow = NOZZLE_FLOW[type[1]];
+  const material = NOZZLE_MATERIAL[type.slice(2, 4)];
+  return flow && material ? `${material}, ${flow}` : type;
+}
+
+/**
+ * Lines for printers that report their hotends in device.nozzle.info
+ * (H2D, H2C): the mounted nozzle on each extruder and, on a printer with a
+ * hotend rack, every rack slot, including empty ones.
+ */
+export function formatNozzleLines(status: PrinterStatus): string[] {
+  const nozzles = status.device?.nozzle?.info;
+  if (!nozzles?.length) return [];
+  const describe = (n: (typeof nozzles)[number]): string => {
+    let size = n.diameter !== undefined ? `${n.diameter} mm` : "unknown size";
+    if (n.type) size += ` ${describeNozzleType(n.type)}`;
+    const parts = [size];
+    if (n.p_t) parts.push(`${Math.round(n.p_t / 3600)} h printed`);
+    if (n.fila_id) {
+      const color =
+        n.color_m && !n.color_m.endsWith("00")
+          ? ` #${n.color_m.slice(0, 6)}`
+          : "";
+      parts.push(`last filament ${n.fila_id}${color}`);
+    }
+    return parts.join(", ");
+  };
+  const lines = ["\n**Nozzles:**"];
+  const byId = new Map(nozzles.map((n) => [n.id, n]));
+  const mounted = nozzles
+    .filter((n) => n.id < RACK_BASE_ID)
+    .sort((a, b) => a.id - b.id);
+  for (const n of mounted) {
+    const name = EXTRUDER_NAMES[n.id] ? `${EXTRUDER_NAMES[n.id]} extruder` : `Extruder ${n.id}`;
+    lines.push(`- ${name}: ${describe(n)}`);
+  }
+  const rackIds = nozzles
+    .map((n) => n.id)
+    .filter((id) => id >= RACK_BASE_ID);
+  if (rackIds.length) {
+    const last = Math.max(...rackIds);
+    for (let id = RACK_BASE_ID; id <= last; id++) {
+      const n = byId.get(id);
+      const slot = id - RACK_BASE_ID + 1;
+      lines.push(`- Rack ${slot}: ${n ? describe(n) : "empty"}`);
+    }
+  }
+  return lines;
 }
 
 export function registerStatusTools(
