@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { FleetManager } from "../fleet-manager.js";
 import type { PrinterStatus } from "../types.js";
 import { describeAlerts } from "../hms.js";
+import { slotLabel } from "../print-preflight.js";
 
 function formatGcodeState(state: string): string {
   const states: Record<string, string> = {
@@ -43,6 +44,50 @@ function formatPrintStage(stage: number | string): string {
     "21": "Paused - heat bed temp malfunction",
   };
   return stages[String(stage)] || `Unknown stage: ${stage}`;
+}
+
+type Tray = { id: string; tray_color?: string; tray_type?: string; tray_sub_brands?: string; remain?: number; tag_uid?: string };
+
+/** An RFID-tagged spool: the AMS only measures what is left on those, others report remain 0. */
+const tagged = (tray: Tray) => /[1-9a-f]/i.test(tray.tag_uid ?? "");
+
+function describeTray(tray: Tray): string {
+  if (!tray.tray_type) return "empty";
+  const name = tray.tray_sub_brands || tray.tray_type;
+  const rgb = tray.tray_color?.match(/^([\da-f]{6})/i)?.[1];
+  const parts = [name, rgb ? `#${rgb.toUpperCase()}` : "unknown colour"];
+  if (typeof tray.remain === "number" && (tray.remain > 0 || (tray.remain === 0 && tagged(tray)))) parts.push(`${tray.remain}% left`);
+  return parts.join(", ");
+}
+
+/**
+ * AMS section of the status report, one heading per unit so trays on printers
+ * with several AMS units can be told apart. Trays use the slot names Bambu
+ * Studio and the printer screen use (A1-D4), plus the global slot index that
+ * the print tools take. AMS HT units (ids 128 and up) are named HT1, HT2, ...
+ */
+export function formatAmsLines(status: PrinterStatus): string[] {
+  const units = status.ams?.ams ?? [];
+  if (!units.length) return [];
+  const loaded = Number(status.ams?.tray_now);
+  const lines: string[] = [];
+  for (const unit of units) {
+    const id = Number(unit.id);
+    const ht = id >= 128;
+    const heading = ht ? `AMS HT ${id - 127}` : `AMS ${id + 1}`;
+    const env = [
+      unit.temp ? `${unit.temp} °C` : "",
+      unit.humidity_raw ? `humidity ${unit.humidity_raw}%` : "",
+    ].filter(Boolean);
+    lines.push(`\n**${heading}**${env.length ? ` (${env.join(", ")})` : ""}`);
+    for (const tray of unit.tray ?? []) {
+      const slot = ht ? id : id * 4 + Number(tray.id);
+      const label = ht ? `HT${id - 127}` : slotLabel(slot);
+      const now = slot === loaded ? " (loaded)" : "";
+      lines.push(`- ${label} [slot ${slot}]: ${describeTray(tray)}${now}`);
+    }
+  }
+  return lines;
 }
 
 function formatStatusMarkdown(
@@ -127,21 +172,7 @@ function formatStatusMarkdown(
     lines.push(`**Lights:** ${lights}`);
   }
 
-  if (status.ams?.ams?.length) {
-    lines.push("\n**AMS:**");
-    for (const unit of status.ams.ams) {
-      if (unit.tray) {
-        for (const tray of unit.tray) {
-          const color = tray.tray_color
-            ? `#${tray.tray_color}`
-            : "unknown";
-          lines.push(
-            `- Tray ${tray.id}: ${tray.tray_type || "empty"} (${color})`,
-          );
-        }
-      }
-    }
-  }
+  lines.push(...formatAmsLines(status));
 
   return lines.join("\n");
 }
