@@ -14,6 +14,16 @@ export interface MQTTConfig {
   model?: string;
 }
 
+/**
+ * True while a job is still getting ready (homing/heating): the printer reports
+ * PREPARE, or RUNNING before any progress. A control command sent in this window
+ * can be accepted yet not carried out until the job is further along.
+ */
+export function isPreparing(status: any): boolean {
+  return status?.gcode_state === "PREPARE" ||
+    (status?.gcode_state === "RUNNING" && Number(status?.mc_percent) === 0);
+}
+
 export class BambuMQTTClient {
   private client: mqtt.MqttClient | null = null;
   private config: MQTTConfig;
@@ -385,23 +395,34 @@ export class BambuMQTTClient {
   private async controlAndConfirm(command: string, ok: (state: string) => boolean, label: string): Promise<any> {
     // An alert that was already there does not say anything about this command.
     const alertsBefore = new Set(this.verificationAlerts());
-    const sent = await this.sendControlCommand(command);
-    const deadline = Date.now() + 25000;
-    let state = (this.getCachedStatus() as any)?.gcode_state;
-    for (let tick = 1; Date.now() < deadline; tick++) {
-      await new Promise((r) => setTimeout(r, 1000));
-      try {
-        // the printer reports its state on its own every second or so; ask explicitly now and then
-        const st: any = tick % 3 === 0 ? await this.requestStatus() : this.getCachedStatus();
-        state = st?.gcode_state ?? state;
-        if (state && ok(state)) return { ...sent, confirmed: true, gcode_state: state };
-        if (this.verificationAlerts().some((alert) => !alertsBefore.has(alert))) {
-          throw new Error(`The printer refused '${label}' (MQTT command verification failed, HMS 0500_0500_0001_0007). ` +
-            (getSigningMaterial() ? "Check that Bambu Studio is up to date, then run `npm run setup:signing -- --force`." : "Use the printer screen or Bambu Handy for this one."));
+    let latest: any = this.getCachedStatus();
+    const startedPreparing = isPreparing(latest);
+    let state = latest?.gcode_state;
+    // A command sent while the job is still preparing (homing/heating) can be
+    // accepted before the job is far enough along to act on it, so it looks
+    // unconfirmed even though sending it again a little later works. Give that
+    // case one retry (and so a longer total wait) before reporting failure.
+    for (let attempt = 0; ; attempt++) {
+      const sent = await this.sendControlCommand(command);
+      const deadline = Date.now() + 25000;
+      for (let tick = 1; Date.now() < deadline; tick++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        try {
+          // the printer reports its state on its own every second or so; ask explicitly now and then
+          const st: any = tick % 3 === 0 ? await this.requestStatus() : this.getCachedStatus();
+          if (st?.gcode_state) { latest = st; state = st.gcode_state; }
+          if (state && ok(state)) {
+            return { ...sent, confirmed: true, gcode_state: state, ...(attempt ? { retried: true } : {}) };
+          }
+          if (this.verificationAlerts().some((alert) => !alertsBefore.has(alert))) {
+            throw new Error(`The printer refused '${label}' (MQTT command verification failed, HMS 0500_0500_0001_0007). ` +
+              (getSigningMaterial() ? "Check that Bambu Studio is up to date, then run `npm run setup:signing -- --force`." : "Use the printer screen or Bambu Handy for this one."));
+          }
+        } catch (e: any) {
+          if (String(e?.message || "").startsWith("The printer refused")) throw e;
         }
-      } catch (e: any) {
-        if (String(e?.message || "").startsWith("The printer refused")) throw e;
       }
+      if (attempt > 0 || !(startedPreparing || isPreparing(latest))) break;
     }
     throw new Error(`'${label}' was sent but the printer did not confirm it (state still ${state ?? "unknown"}). ` +
       "Check the printer screen or Bambu Handy.");
