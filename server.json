@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.abdel-darwish-27/bambu-cloud-mcp",
+  "title": "Bambu Cloud MCP",
+  "description": "Run a Bambu Lab 3D printer in cloud mode: MakerWorld, slicing, previews, camera, printing.",
+  "repository": {
+    "url": "https://github.com/abdel-darwish-27/bambu-cloud-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/abdel-darwish-27/bambu-cloud-mcp#quick-start",
+  "version": "1.0.0"
+}

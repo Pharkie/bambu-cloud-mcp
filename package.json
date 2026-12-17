@@ -1,6 +1,12 @@
 {
   "name": "bambu-cloud-mcp",
   "version": "1.0.0",
+  "mcpName": "io.github.abdel-darwish-27/bambu-cloud-mcp",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/abdel-darwish-27/bambu-cloud-mcp.git"
+  },
+  "homepage": "https://github.com/abdel-darwish-27/bambu-cloud-mcp#readme",
   "description": "MCP server for Bambu Lab printers that keeps cloud mode: Bambu Studio's own networking plugin for control and printing, slicing, plate previews, camera, print history and MakerWorld",
   "type": "module",
   "main": "dist/index.js",
