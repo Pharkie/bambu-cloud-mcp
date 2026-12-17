@@ -80,7 +80,7 @@ These checks and recipes support single-filament plates. They never upload or st
 
 ## Live bed inspection
 
-Use `bed_inspection_capabilities` to distinguish Y-moving beds from Z-moving platforms and see whether an inspection adapter is configured. See the [model-by-model compatibility matrix](docs/bed-inspection-compatibility.md) for evidence and limits. Model recognition does not enable motion automatically.
+Use `bed_inspection_capabilities` to distinguish Y-moving beds from Z-moving platforms and see which camera source it will use. See the [model-by-model compatibility matrix](docs/bed-inspection-compatibility.md) for evidence and limits. Model recognition does not enable motion automatically.
 
 <img src="docs/bed-inspection.svg" alt="Live bed inspection: verify or home Z under supervision, capture a fresh frame, and leave clearance unknown if the plate is hidden." width="760">
 
@@ -88,17 +88,19 @@ Use `bed_inspection_capabilities` to distinguish Y-moving beds from Z-moving pla
 
 *Real `check_bed_clear` output from an X1 in cloud mode. The frame is live, but the toolhead hides the back of the plate, so the result stays `unknown`.*
 
-`check_bed_clear` requests a live camera frame for a vision-capable client. It never uses SD recordings, moves the bed, changes settings, or starts a print. If live capture is unavailable or the image does not show the whole plate clearly, check the plate in person. Even with a live frame, the tool itself does not declare the plate clear or authorize a print. Cloud-mode printers that only expose saved recordings to the MCP will report `unknown`; `camera_snapshot` can still show those recordings for monitoring.
+`check_bed_clear` returns a fresh frame from the chamber camera for a vision-capable client. It never uses SD recordings, moves the bed, changes settings, or starts a print. If no live frame is available or the image does not show the whole plate, the result is `unknown`: check the plate in person. Even with a live frame, the tool itself never declares the plate clear or authorizes a print.
 
-For a local live-camera adapter, set `BAMBU_STUDIO_CAMERA_CAPTURE` to a trusted executable’s absolute path and `BAMBU_STUDIO_CAMERA_PRINTER` to the exact printer ID from `list_printers`. The MCP gives that executable one argument: a private output path for a newly captured JPEG. It must exit successfully within 12 seconds only when it has a fresh frame for that specific printer. On failures or when the stream is paused, frozen, or unavailable, it must exit nonzero rather than return a cached image. The capture executable is optional and not installed by the MCP.
+**Live camera in cloud mode, no Bambu Studio running.** The bundled agent asks Bambu's networking plugin for the camera stream the same way Studio does, then reads a keyframe through Bambu's own `libBambuSource` stream library. Bambu Cloud and Handy stay on, and LAN Only Liveview is not needed. On an X1 this takes about 14 seconds for the first frame and 2 to 3 seconds after that. `camera_snapshot` uses the same path and only falls back to the SD recording when no live frame is available. If the printer has LAN Only Liveview on, the direct RTSPS stream is used as a fallback.
 
-**Experimental: supervised home and inspect on X1.** `home_and_inspect_bed` uses a separately configured Studio adapter to request native homing if Z is not referenced. It verifies Z from a fresh printer report, then takes a new live frame. If Z already reports homed, it takes the frame without requesting motion. No additional upward jog is issued. This is not an unattended pre-print check.
+Optional override: set `BAMBU_STUDIO_CAMERA_CAPTURE` to a trusted executable's absolute path and `BAMBU_STUDIO_CAMERA_PRINTER` to the printer ID to use your own capture command for that printer instead. It receives one argument, a private output path for a fresh JPEG, and must exit nonzero rather than return a cached image.
+
+**Experimental: supervised home and inspect on X1.** `home_and_inspect_bed` uses a separately configured local adapter to request native homing if Z is not referenced. It verifies Z from a fresh printer report, then takes a new live frame. If Z already reports homed, it takes the frame without requesting motion. No additional upward jog is issued. This is not an unattended pre-print check.
 
 Set `BAMBU_STUDIO_HOME_INSPECT` to the absolute path of a trusted adapter for the same printer. It receives the printer ID and must verify the selected printer, local operator authorization and safe conditions at dispatch. The operator must be present, keep the chamber clear, and not start another job from Studio, Handy or the printer during inspection. Call with `operator_confirmed_safe_to_home: true` only after explicit confirmation for that attempt. The adapter prints `HOME_REQUESTED` only after submitting native homing, not just opening a dialog. An unverified request blocks further home attempts in the same MCP session until the operator inspects the printer and resets the session. The MCP does not ship a motion adapter.
 
-Missing, ambiguous, or zero-valued axis telemetry rejects motion. If homing takes longer than the verification window (five status polls, roughly ten seconds after the adapter returns), treat it as unverified and check the printer before any retry. For an external camera adapter, the MCP checks JPEG size and markers; freshness must be enforced by the adapter itself.
+Missing, ambiguous, or zero-valued axis telemetry rejects motion. If homing takes longer than the verification window (five status polls, roughly ten seconds after the adapter returns), treat it as unverified and check the printer before any retry. For an external capture override, the MCP checks JPEG size and markers; freshness must be enforced by that command itself.
 
-**Tested on X1 in cloud mode:** native Studio homing followed by live capture, and the MCP's already-homed path returning a live frame. Hardware motion initiated by the MCP is not yet verified; its dispatch path is covered by fixtures. One view may still hide part of the plate.
+**Tested on X1 in cloud mode:** live frames through the MCP with no Studio running, a manual home followed by a live frame, and the MCP's already-homed path. Hardware motion initiated by the MCP is not yet verified; its dispatch path is covered by fixtures. One view may still hide part of the plate.
 
 ## Compatibility
 
@@ -116,7 +118,7 @@ Missing, ambiguous, or zero-valued axis telemetry rejects motion. If homing take
 | [bambu-printer-mcp](https://github.com/DMontgomery40/bambu-printer-mcp) | LAN by default; native helper on some configurations | Packaged installs and deeper AMS and nozzle preflight |
 | [Kiln](https://github.com/codeofaxel/Kiln) | LAN Only + Developer Mode for Bambu printing and control | Mixed-brand fleets and design version history |
 
-Cloud printing uses the networking plugin in your Bambu Studio installation. Cloud-mode pause, resume and stop have a separate local signing step, which can be affected by Studio or firmware changes. Camera stills can use the SD recording on supported printers and may lag behind live video. If older exported presets are missing Bambu start G-code, export them again before slicing.
+Cloud printing uses the networking plugin in your Bambu Studio installation. Cloud-mode pause, resume and stop have a separate local signing step, which can be affected by Studio or firmware changes. Live camera frames use Bambu's own camera tunnel and are verified on the X1 so far; when no live frame is available, camera stills fall back to the SD recording and may lag behind live video. If older exported presets are missing Bambu start G-code, export them again before slicing.
 
 </details>
 

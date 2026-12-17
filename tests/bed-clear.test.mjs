@@ -138,6 +138,7 @@ test('bed-slingers, other CoreXY and unknown models expose capability/read-only 
     const caps = (await call('bed_inspection_capabilities')).structuredContent;
     assert.equal(caps.inspection_axis_candidate, axis);
     assert.equal(caps.supervised_home, 'unsupported');
+    assert.ok(['native','external_adapter','lan_liveview_only'].includes(caps.camera_source));
     assert.equal((await call('home_and_inspect_bed',{operator_confirmed_safe_to_home:true})).structuredContent.home, 'not_requested');
     assert.equal(telemetryCalls, 0);
     assert.equal((await call('check_bed_clear')).structuredContent.evidence, 'live_frame');

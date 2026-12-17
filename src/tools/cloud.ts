@@ -88,21 +88,41 @@ async function inspectSlice(file: string, plate: number): Promise<SliceInfo> {
   return JSON.parse(checked.out);
 }
 
-async function captureLiveFrame(config: PrinterConnection["config"], timeoutMs = 12000): Promise<Content | null> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bambu-live-"));
+/** A live H.264 keyframe from Bambu's own camera tunnel, read by the native agent (no Bambu Studio app). */
+async function nativeAgentFrame(config: PrinterConnection["config"], out: string, timeoutMs: number): Promise<boolean> {
+  const agent = getCloudAgent();
+  if (!agent || !config.serialNumber) return false;
+  // The agent runs inside the Studio flatpak sandbox, where /tmp is private: hand it a path under $HOME.
+  const raw = path.join(path.dirname(out), "frame.h264");
+  const r = await agent.call("camera_frame", { dev: config.serialNumber, out: raw }, timeoutMs).catch(() => null);
+  if (!r?.ok || !fs.existsSync(raw)) return false;
+  if (r.format === "jpeg") { fs.copyFileSync(raw, out); return true; }
+  const decoded = await run("ffmpeg", ["-loglevel", "error", "-f", "h264", "-i", raw, "-frames:v", "1", "-q:v", "3", "-y", out], 10000);
+  return decoded.code === 0;
+}
+
+async function captureLiveFrame(config: PrinterConnection["config"], timeoutMs = 30000): Promise<Content | null> {
+  const base = path.join(os.homedir(), ".bambu-mcp", "tmp");
+  fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+  const dir = fs.mkdtempSync(path.join(base, "live-"));
   const out = path.join(dir, "frame.jpg");
   try {
-    const studioCapture = process.env.BAMBU_STUDIO_CAMERA_CAPTURE;
-    let live: Awaited<ReturnType<typeof run>>;
-    if (studioCapture && config.id === process.env.BAMBU_STUDIO_CAMERA_PRINTER) {
-      if (!path.isAbsolute(studioCapture)) return null;
-      live = await run(studioCapture, [out], 12000);
+    const external = process.env.BAMBU_STUDIO_CAMERA_CAPTURE;
+    let ok = false;
+    if (external && config.id === process.env.BAMBU_STUDIO_CAMERA_PRINTER) {
+      // optional operator override: a trusted local capture command for this printer
+      if (!path.isAbsolute(external)) return null;
+      ok = (await run(external, [out], 12000)).code === 0;
     } else {
-      const url = `rtsps://bblp:${encodeURIComponent(config.accessCode)}@${config.host}:322/streaming/live/1`;
-      live = await run("ffmpeg", ["-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "4000000", "-y", "-i", url,
-        "-frames:v", "1", "-q:v", "3", out], timeoutMs);
+      ok = await nativeAgentFrame(config, out, timeoutMs);
+      if (!ok) {
+        // only answers when the printer has LAN Only Liveview enabled
+        const url = `rtsps://bblp:${encodeURIComponent(config.accessCode)}@${config.host}:322/streaming/live/1`;
+        ok = (await run("ffmpeg", ["-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "4000000", "-y", "-i", url,
+          "-frames:v", "1", "-q:v", "3", out], 12000)).code === 0;
+      }
     }
-    if (live.code !== 0 || !fs.existsSync(out)) return null;
+    if (!ok || !fs.existsSync(out)) return null;
     const frame = fs.lstatSync(out);
     if (!frame.isFile() || frame.size < 100 || frame.size > 8 * 1024 * 1024) return null;
     const bytes = fs.readFileSync(out);
@@ -372,9 +392,10 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
   }, async ({ printer }) => {
     const { config } = one(fleet, printer);
     const { supervised_home_candidate, ...profile } = inspectionProfile(config.serialNumber);
-    const cameraConfigured = path.isAbsolute(process.env.BAMBU_STUDIO_CAMERA_CAPTURE ?? "") && process.env.BAMBU_STUDIO_CAMERA_PRINTER === config.id;
-    const homeConfigured = cameraConfigured && path.isAbsolute(process.env.BAMBU_STUDIO_HOME_INSPECT ?? "");
-    const capabilities = { ...profile, studio_camera_adapter_configured: cameraConfigured,
+    const externalCamera = path.isAbsolute(process.env.BAMBU_STUDIO_CAMERA_CAPTURE ?? "") && process.env.BAMBU_STUDIO_CAMERA_PRINTER === config.id;
+    const homeConfigured = path.isAbsolute(process.env.BAMBU_STUDIO_HOME_INSPECT ?? "") && process.env.BAMBU_STUDIO_CAMERA_PRINTER === config.id;
+    // "native": Bambu's camera tunnel through the bundled agent (no Studio app); availability is only known per capture
+    const capabilities = { ...profile, camera_source: externalCamera ? "external_adapter" : getCloudAgent() ? "native" : "lan_liveview_only",
       supervised_home: !supervised_home_candidate ? "unsupported" : homeConfigured ? "experimental_configured" : "not_configured" };
     return { ...text(JSON.stringify(capabilities)), structuredContent: capabilities };
   });
@@ -393,7 +414,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       return result("not_requested", "No validated homing profile for this printer model. Use check_bed_clear for live, read-only inspection. No motion requested.");
     }
     if (!operator_confirmed_safe_to_home || !exe || !path.isAbsolute(exe) ||
-        !path.isAbsolute(process.env.BAMBU_STUDIO_CAMERA_CAPTURE ?? "") || process.env.BAMBU_STUDIO_CAMERA_PRINTER !== config.id) {
+        process.env.BAMBU_STUDIO_CAMERA_PRINTER !== config.id) {
       return result("not_requested", "Supervised home inspection is not enabled for this printer. No motion requested.");
     }
     if (inspectionInProgress.has(config.id) || uncertainHome.has(config.id)) {
