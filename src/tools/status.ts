@@ -196,6 +196,8 @@ function formatStatusMarkdown(
 
   lines.push(...formatFilaSwitchLines(status));
 
+  lines.push(...formatDryingLines(status));
+
   return lines.join("\n");
 }
 
@@ -345,6 +347,42 @@ export function formatFilaSwitchLines(status: PrinterStatus): string[] {
   lines.push(`- Input B: ${inputs.B.join(", ") || "nothing connected"}${feeding(0)}`);
   if (sw.stat === 1) lines.push("- Calibrating");
   return lines;
+}
+
+/** AMS drying states from bits 4-7 of the unit's info field (Bambu Studio DevFilaSystem.cpp). */
+const DRY_STATES: Record<number, string> = {
+  1: "checking before drying",
+  2: "drying",
+  3: "cooling down after drying",
+  4: "stopping drying",
+  5: "drying error",
+  6: "drying heater out of control",
+};
+
+/**
+ * Lines for AMS units that are drying (AMS 2 Pro, AMS HT): state, time left
+ * and the filament / temperature it was started with. Units not drying are
+ * left out, so this prints nothing most of the time.
+ */
+export function formatDryingLines(status: PrinterStatus): string[] {
+  const lines: string[] = [];
+  for (const unit of status.ams?.ams ?? []) {
+    const info = unit.info ? parseInt(unit.info, 16) : NaN;
+    const state = Number.isNaN(info) ? 0 : Math.floor(info / 16) % 16;
+    const left = unit.dry_time ?? 0;
+    if (!state && left <= 0) continue;
+    const id = Number(unit.id);
+    const name = id >= 128 ? `AMS HT ${id - 127}` : `AMS ${id + 1}`;
+    const parts = [DRY_STATES[state] ?? (state ? `drying state ${state}` : "drying")];
+    if (left > 0) parts.push(`${Math.floor(left / 60)} h ${left % 60} min left`);
+    const set = unit.dry_setting;
+    const what = [
+      set?.dry_filament || "",
+      set?.dry_temperature !== undefined && set.dry_temperature >= 0 ? `${set.dry_temperature}°C` : "",
+    ].filter(Boolean).join(", ");
+    lines.push(`- ${name}: ${parts.join(", ")}${what ? ` (${what})` : ""}`);
+  }
+  return lines.length ? ["\n**AMS drying:**", ...lines] : [];
 }
 
 export function registerStatusTools(
