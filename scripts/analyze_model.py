@@ -15,6 +15,9 @@ import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageDraw
 
+sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
+import brand  # noqa: E402
+
 try:
     from shapely import polygons, union_all, difference, area
 except ImportError:
@@ -216,7 +219,11 @@ def analyse(tris, threshold):
 
 
 # ------------------------------------------------------------------ render
-def render_panel(tris, over, W, H, label):
+SS = 2  # supersample, then downscale: Pillow polygons are not anti-aliased
+
+
+def render_panel(tris, over, W, H):
+    """Transparent isometric render of the mesh, overhang faces in the brand's warm bands."""
     ca, sa = math.cos(math.radians(30)), math.sin(math.radians(30))
     pts = [p for t in tris for p in t]
     cx = (max(p[0] for p in pts) + min(p[0] for p in pts)) / 2
@@ -227,17 +234,17 @@ def render_panel(tris, over, W, H, label):
         x, y, z = p[0] - cx, p[1] - cy, p[2] - z0
         return ((x - y) * ca, -((x + y) * sa + z))  # screen y grows downward: higher z = higher up
 
+    W, H = W * SS, H * SS
     pp = [proj(p) for p in pts]
     minu, maxu = min(u for u, _ in pp), max(u for u, _ in pp)
     minv, maxv = min(v for _, v in pp), max(v for _, v in pp)
-    s = 0.86 * min(W / (maxu - minu or 1), (H - 60) / (maxv - minv or 1))
-    ou, ov = W / 2 - s * (minu + maxu) / 2, (H + 40) / 2 - s * (minv + maxv) / 2
+    s = 0.94 * min(W / (maxu - minu or 1), H / (maxv - minv or 1))
+    ou, ov = W / 2 - s * (minu + maxu) / 2, H / 2 - s * (minv + maxv) / 2
     # this projection puts large x+y at the top of the image, so the camera looks from (-1,-1,+1)
     view = (-0.577, -0.577, 0.577)
     light = (-0.30, -0.72, 0.62)
-    img = Image.new("RGB", (W, H), (24, 26, 30))
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.text((16, H - 24), label, fill=(160, 160, 160))
     # painter's algorithm: draw from far to near along the view direction
     order = sorted(range(len(tris)), key=lambda i: sum(-p[0] - p[1] + p[2] for p in tris[i]))
     for i in order:
@@ -247,29 +254,39 @@ def render_panel(tris, over, W, H, label):
             continue
         if nx * view[0] + ny * view[1] + nz * view[2] <= 0:
             continue  # back-facing
-        shade = 0.30 + 0.70 * max(0.0, nx * light[0] + ny * light[1] + nz * light[2])
+        shade = 0.38 + 0.62 * max(0.0, nx * light[0] + ny * light[1] + nz * light[2])
         if i in over:
             sl = over[i]
-            base = (235, 60, 50) if sl < 15 else (245, 140, 40) if sl < 30 else (240, 210, 60)
+            base = brand.OVER_FLAT if sl < 15 else brand.OVER_MID if sl < 30 else brand.OVER_STEEP
         else:
-            base = (175, 180, 190)
-        col = tuple(int(c * shade) for c in base)
+            base = brand.SILVER
+        col = tuple(int(c * shade) for c in base) + (255,)
         d.polygon([(ou + s * u, ov + s * v) for u, v in (proj(p) for p in t)], fill=col)
-    return img
+    return img.resize((W // SS, H // SS), Image.LANCZOS)
 
 
-def render(tris, over, out, threshold, title):
-    W, H = 800, 760
-    top = render_panel(tris, over, W, H, "from above")
+def render(tris, over, out, threshold, title, meta, bands=None):
+    W, H = 1600, 940
+    pad, gap, top = 32, 24, 166
+    pw, ph = (W - 2 * pad - gap) // 2, H - top - 100
+    img = brand.background(W, H)
+    brand.header(img, "Analyze model", title, meta, x=pad, y=28, scale=1.12)
+    d = ImageDraw.Draw(img)
     # second panel from below: rotate 180 deg about X so downward faces turn towards the camera
     flipped = [tuple((p[0], -p[1], -p[2]) for p in t) for t in tris]
-    bottom = render_panel(flipped, over, W, H, "from below (overhangs face the camera)")
-    img = Image.new("RGB", (2 * W, H + 50), (24, 26, 30))
-    img.paste(top, (0, 50)); img.paste(bottom, (W, 50))
-    d = ImageDraw.Draw(img)
-    d.text((16, 10), title, fill=(235, 235, 235))
-    d.text((16, 28), f"red: flat ceilings/bridges <15 deg   orange: 15-30 deg   yellow: 30-{threshold:g} deg", fill=(190, 190, 190))
-    img.save(out)
+    for k, (mesh, label) in enumerate([(tris, "From above"), (flipped, "From below, overhangs facing you")]):
+        x = pad + k * (pw + gap)
+        d.rounded_rectangle([x, top, x + pw, top + ph], radius=14, fill=brand.CARD, outline=brand.CARD_EDGE)
+        panel = render_panel(mesh, over, pw - 32, ph - 64)
+        img.paste(panel, (x + 16, top + 12), panel)
+        brand.caption(img, x + 22, top + ph - 22, label, scale=1.1, anchor="ls")
+    b = list((bands or {}).values()) + [None] * 3
+    area = lambda v: f"  ·  {v:g} cm²" if v is not None else ""
+    x = pad
+    for colour, label in [(brand.OVER_FLAT, f"Ceilings and bridges, under 15°{area(b[0])}"),
+                          (brand.OVER_MID, f"15–30°{area(b[1])}"), (brand.OVER_STEEP, f"30–{threshold:g}°{area(b[2])}")]:
+        x = brand.pill(img, x, H - 68, colour, label, scale=1.1) + 6
+    brand.rounded(img, 20).save(out)
 
 
 def main():
@@ -297,8 +314,10 @@ def main():
         rep["orientations"] = scores
     if a.sliced:
         rep["toolpath_m"] = sliced_features(a.model)
-    render(tris, over, a.out, a.threshold,
-           f"{rep['size_mm'][0]} x {rep['size_mm'][1]} x {rep['size_mm'][2]} mm   overhang {rep['overhang_cm2']} cm2 ({rep['overhang_pct_of_surface']}%)")
+    best = rep["orientations"][0]["orientation"] if rep.get("orientations") else None
+    meta = f"{rep['size_mm'][0]} × {rep['size_mm'][1]} × {rep['size_mm'][2]} mm  ·  {rep['overhang_pct_of_surface']}% of the surface"
+    render(tris, over, a.out, a.threshold, f"{rep['overhang_cm2']} cm² of overhang",
+           meta + (f"  ·  best orientation: {best}" if best else ""), rep.get("overhang_bands_cm2"))
     rep["image"] = a.out
     print(json.dumps(rep))
     return 0

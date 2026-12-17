@@ -1,24 +1,47 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 252" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 300" role="img" aria-labelledby="title desc">
   <title id="title">Live bed inspection</title>
-  <desc id="desc">Read-only inspection starts with a fresh camera frame. The experimental supervised workflow can home Z if needed, verify the printer state, and take a new frame. Incomplete views remain unknown.</desc>
-  <rect x="1" y="1" width="758" height="250" rx="20" fill="#141c27" stroke="#34465b"/>
-  <g font-family="system-ui, sans-serif">
-    <text x="28" y="42" font-size="25" font-weight="700" fill="#f6f8fd">Live bed inspection</text>
-    <text x="28" y="68" font-size="15" fill="#c6d6e9">X1 · Bambu Cloud stays on</text>
+  <desc id="desc">Look with a fresh camera frame, home the axes if needed, lower the bed away from the nozzle, then look again. Bed clearance stays unknown until the agent judges the image. Cloud mode stays on and no print is started.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#101c2b"/><stop offset="1" stop-color="#172e40"/></linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="#87c9bf" stroke-opacity=".08"/></pattern>
+    <clipPath id="panel"><rect width="1100" height="300" rx="20"/></clipPath>
+  </defs>
+  <g clip-path="url(#panel)">
+    <rect width="1100" height="300" fill="url(#bg)"/>
+    <rect width="1100" height="300" fill="url(#grid)"/>
+  </g>
+  <rect x=".5" y=".5" width="1099" height="299" rx="20" fill="none" stroke="#34465b"/>
+  <g font-family="DejaVu Sans, system-ui, sans-serif">
+    <text x="32" y="46" fill="#83e9d6" font-family="DejaVu Sans Mono, monospace" font-size="15" letter-spacing="3">HOME_AND_INSPECT_BED</text>
+    <text x="32" y="84" fill="#f5fafc" font-size="30" font-weight="700" letter-spacing="-.5">Live bed inspection</text>
+    <text x="32" y="112" fill="#c6d6e9" font-size="17">X1 in cloud mode · no Bambu Studio · Handy keeps working</text>
+
     <g fill="#202d3c" stroke="#405670">
-      <rect x="28" y="91" width="218" height="96" rx="12"/>
-      <rect x="271" y="91" width="218" height="96" rx="12"/>
-      <rect x="514" y="91" width="218" height="96" rx="12"/>
+      <rect x="32" y="136" width="236" height="104" rx="14"/>
+      <rect x="300" y="136" width="236" height="104" rx="14"/>
+      <rect x="568" y="136" width="236" height="104" rx="14"/>
+      <rect x="836" y="136" width="232" height="104" rx="14"/>
     </g>
-    <g fill="#77e4b5" font-size="14" font-weight="700">
-      <text x="44" y="117">01 · LOOK</text><text x="287" y="117">02 · HOME IF NEEDED</text><text x="530" y="117">03 · LOOK AGAIN</text>
+    <g fill="none" stroke="#6cebd4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity=".8">
+      <path d="M276 188H292M286 182L292 188L286 194"/>
+      <path d="M544 188H560M554 182L560 188L554 194"/>
+      <path d="M812 188H828M822 182L828 188L822 194"/>
     </g>
-    <g fill="#f6f8fd" font-size="17">
-      <text x="44" y="145">Fresh camera frame</text><text x="287" y="145">Supervised and opt-in</text><text x="530" y="145">New live evidence</text>
+    <g font-family="DejaVu Sans Mono, monospace" font-size="13" letter-spacing="1.5" fill="#83e9d6">
+      <text x="50" y="164">01 · LOOK</text><text x="318" y="164">02 · HOME IF NEEDED</text>
+      <text x="586" y="164">03 · LOWER THE BED</text><text x="854" y="164">04 · LOOK AGAIN</text>
+    </g>
+    <g fill="#f5fafc" font-size="17" font-weight="700">
+      <text x="50" y="194">Fresh camera frame</text><text x="318" y="194">Signed homing</text>
+      <text x="586" y="194">Away from the nozzle</text><text x="854" y="194">Plate in clear view</text>
     </g>
     <g fill="#c6d6e9" font-size="14">
-      <text x="44" y="169">No SD card replay</text><text x="287" y="169">Verify Z from printer status</text><text x="530" y="169">Hidden plate stays unknown</text>
+      <text x="50" y="219">Never an SD card replay</text><text x="318" y="219">X, Y, Z confirmed by printer</text>
+      <text x="586" y="219">Soft limits on, up to 60 mm</text><text x="854" y="219">Clearance stays “unknown”</text>
     </g>
-    <text x="28" y="222" fill="#ffda95" font-size="15">Experimental motion path · No print is started</text>
+
+    <rect x="32" y="256" width="356" height="28" rx="14" fill="#141c27" stroke="#4a607a"/>
+    <circle cx="50" cy="270" r="5" fill="#f4ae78"/>
+    <text x="64" y="275" fill="#f5fafc" font-size="14">Operator confirms · never starts a print</text>
   </g>
 </svg>

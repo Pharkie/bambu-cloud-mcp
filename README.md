@@ -52,7 +52,7 @@ preview highlights partly supported triangles in full.
 
 <p align="center"><img src="docs/analyze.png" width="100%" alt="3DBenchy overhangs highlighted by angle"></p>
 
-<p align="center"><img src="docs/slice.png" width="70%" alt="Sliced 3DBenchy plate preview coloured by height"></p>
+<p align="center"><img src="docs/slice.png" width="100%" alt="Sliced 3DBenchy plate preview coloured by height"></p>
 
 ### 03 · Confirm, print and watch
 
@@ -82,11 +82,7 @@ These checks and recipes support single-filament plates. They never upload or st
 
 Use `bed_inspection_capabilities` to distinguish Y-moving beds from Z-moving platforms and see which camera source it will use. See the [model-by-model compatibility matrix](docs/bed-inspection-compatibility.md) for evidence and limits. Model recognition does not enable motion automatically.
 
-<img src="docs/bed-inspection.svg" alt="Live bed inspection: verify or home Z under supervision, capture a fresh frame, and leave clearance unknown if the plate is hidden." width="760">
-
-<img src="docs/bed-inspection-live.jpg" alt="Real check_bed_clear output from an X1 in cloud mode: a live chamber frame with the toolhead hiding part of the plate" width="480">
-
-*Real `check_bed_clear` output from an X1 in cloud mode. The frame is live, but the toolhead hides the back of the plate, so the result stays `unknown`.*
+<img src="docs/bed-inspection.svg" width="100%" alt="Live bed inspection: look, home if needed, lower the bed away from the nozzle, look again. Clearance stays unknown and no print is started.">
 
 `check_bed_clear` returns a fresh frame from the chamber camera for a vision-capable client. It never uses SD recordings, moves the bed, changes settings, or starts a print. If no live frame is available or the image does not show the whole plate, the result is `unknown`: check the plate in person. Even with a live frame, the tool itself never declares the plate clear or authorizes a print.
 
@@ -96,7 +92,7 @@ Optional override: set `BAMBU_STUDIO_CAMERA_CAPTURE` to a trusted executable's a
 
 **Supervised home, lower the bed, and look (X1).** On an X1 the toolhead hides the back of the plate, so a single frame is rarely enough. `home_and_inspect_bed` does what you would do at the printer. It homes the axes if needed, using Bambu's own signed homing command, and confirms X, Y and Z from fresh printer reports. Then it lowers the bed `lower_bed_mm` (default 30, max 60) so the toolhead stops hiding the plate, and returns a new live frame. No Studio and no extra setup are needed in cloud mode.
 
-![Homed, then bed lowered 30 mm: the toolhead no longer hides the plate](docs/bed-inspection-lowered.jpg)
+<img src="docs/bed-inspection-photos.png" width="100%" alt="Real frames from an X1 in cloud mode: just homed, the toolhead hides the back of the plate; after lowering the bed 30 mm the plate is in clear view">
 
 - **Lowers only.** The bed never moves toward the nozzle. The move is Studio's own jog: firmware soft limits on, one relative Z move, previous mode restored. It goes through Bambu's networking plugin, which encrypts it to the printer's certificate and signs it, as cloud-mode firmware requires.
 - **Operator present.** Call with `operator_confirmed_safe_to_home: true` only after the person at the printer confirms the chamber and travel path are clear for that attempt. It only runs when the printer is idle, the heaters are off, there are no errors, and it advertises Bambu's MQTT homing.
