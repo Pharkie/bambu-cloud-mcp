@@ -1,3 +1,4 @@
+import type { PlateFilament } from "./ams-mapping.js";
 import type { PrinterStatus } from "./types.js";
 
 export interface SliceInfo {
@@ -5,6 +6,9 @@ export interface SliceInfo {
   filament_type?: string;
   filament_color?: string;
   estimated_g?: number | null;
+  /** Every filament the plate uses (1-based project numbers) and how many filaments the project has. */
+  filaments?: PlateFilament[];
+  filament_count?: number;
 }
 
 const material = (value?: string) => value?.trim().toUpperCase() || undefined;

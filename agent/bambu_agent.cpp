@@ -12,6 +12,8 @@
 //   {"id":2,"cmd":"status","dev":"SERIAL"}                      -> latest merged push_status "print" JSON
 //   {"id":3,"cmd":"send","dev":"SERIAL","json":"{...}"}           -> raw printer command over cloud MQTT
 //   {"id":4,"cmd":"print","dev":..,"ip":..,"file":..,"slot":0,"plate":1,"name":"..","level":true,"timelapse":false}
+//       multi-colour: add "ams_mapping":"[-1,9,-1,-1,3]","ams_mapping2":"[{\"ams_id\":255,...}]" (JSON arrays as
+//       strings, one entry per project filament, as Bambu Studio sends them); they replace "slot".
 //   {"id":5,"cmd":"tasks","dev":"SERIAL","limit":10}               -> cloud print history JSON
 //   {"id":7,"cmd":"firmware","dev":"SERIAL"}
 //   {"id":8,"cmd":"auth"}                                         -> Studio's MakerWorld login payload
@@ -473,6 +475,13 @@ int main() {
             int rc = NET(int (*)(void *, TaskQueryParams, std::string *), "get_user_tasks")(agent, q, &body);
             reply(id, rc == 0, "\"rc\":" + std::to_string(rc) + ",\"body\":\"" + esc(body) + "\"");
         } else if (cmd == "print") {
+            // multi-colour mapping, built and validated by the MCP; only check that both are arrays
+            std::string map1 = jstr(line, "ams_mapping"), map2 = jstr(line, "ams_mapping2");
+            auto is_array = [](const std::string &v) { return v.size() >= 2 && v.front() == '[' && v.back() == ']'; };
+            if ((!map1.empty() || !map2.empty()) && !(is_array(map1) && is_array(map2))) {
+                reply(id, false, "\"error\":\"ams_mapping and ams_mapping2 must both be JSON arrays\"");
+                continue;
+            }
             // as Bambu Studio does when a printer connects: fetch the device certificate so the plugin can
             // parse the printer's file-encryption flag (otherwise start_print returns -3140, ENC_FLAG_NOT_READY)
             prime(dev);
@@ -486,8 +495,14 @@ int main() {
             p.task_name = name; p.project_name = name;
             p.filename = file; p.config_filename = file; p.plate_index = (int)jnum(line, "plate", 1);
             p.preset_name = name + "_plate_" + std::to_string(p.plate_index);
-            p.ams_mapping = "[" + std::to_string(slot) + "]";
-            p.ams_mapping2 = "[{\"ams_id\":" + std::to_string(slot / 4) + ",\"slot_id\":" + std::to_string(slot % 4) + "}]";
+            if (!map1.empty()) {
+                p.ams_mapping = map1; p.ams_mapping2 = map2;
+            } else {
+                p.ams_mapping = "[" + std::to_string(slot) + "]";
+                p.ams_mapping2 = "[{\"ams_id\":" + std::to_string(slot / 4) + ",\"slot_id\":" + std::to_string(slot % 4) + "}]";
+            }
+            // nozzle_mapping / nozzles_info stay empty: Studio fills them on dual-extruder printers (H2D/H2C),
+            // but which values the printer needs from the client is not known yet (see README).
             p.connection_type = "cloud"; p.print_type = "from_normal"; p.task_use_ams = true;
             p.task_bed_type = jstr(line, "bed", "textured_plate");
             p.task_bed_leveling = jbool(line, "level", true); p.task_flow_cali = false; p.task_vibration_cali = false;

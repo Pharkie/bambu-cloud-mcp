@@ -13,6 +13,7 @@ import { CloudAgentStartupError, getCloudAgent } from "../cloud-agent.js";
 import { describePrintResult } from "../print-result.js";
 import { assessFilament, slotLabel, type SliceInfo } from "../print-preflight.js";
 import { fileSha256, PrintRecipes, recipeName } from "../print-recipes.js";
+import { amsMappingInput, mappingArrays, mappingObject, resolveMapping, selectionKey, type AmsMapping, type AmsMappingInput } from "../ams-mapping.js";
 
 const ROOT = path.resolve(__dirname, "..", "..");
 const PRESET_DIR = process.env.BAMBU_PRESET_DIR || path.join(os.homedir(), ".bambu-mcp", "presets");
@@ -89,6 +90,26 @@ async function inspectSlice(file: string, plate: number): Promise<SliceInfo> {
   return JSON.parse(checked.out);
 }
 
+/** Filament numbers the plate uses, from the slice metadata. */
+const usedFilaments = (info: SliceInfo) => (info.filaments ?? []).map((f) => f.id);
+
+/** ams_slot alone maps filament 1 only, as before; any other plate needs ams_mapping. */
+const onlyFilamentOne = (used: number[]) => used.length === 0 || (used.length === 1 && used[0] === 1);
+function requireSingleFilament(info: SliceInfo) {
+  const used = usedFilaments(info);
+  if (!onlyFilamentOne(used)) {
+    throw new Error(`This plate uses filament ${used.join(", ")}. Pass ams_mapping with a tray for each, e.g. ${
+      JSON.stringify(Object.fromEntries(used.map((id) => [id, "<tray>"])))}, instead of ams_slot.`);
+  }
+}
+
+/** The mapping print_file sends, or undefined for the legacy single-tray path. */
+function plateMapping(info: SliceInfo, ams_slot?: number, ams_mapping?: AmsMappingInput): AmsMapping | undefined {
+  if (ams_mapping && ams_slot !== undefined) throw new Error("Use ams_slot for a single-filament plate or ams_mapping for several, not both.");
+  if (!ams_mapping) { requireSingleFilament(info); return undefined; }
+  return resolveMapping(ams_mapping, usedFilaments(info), info.filament_count ?? 0);
+}
+
 /** A live H.264 keyframe from Bambu's own camera tunnel, read by the native agent (no Bambu Studio app). */
 async function nativeAgentFrame(config: PrinterConnection["config"], out: string, timeoutMs: number): Promise<boolean> {
   const agent = getCloudAgent();
@@ -157,31 +178,52 @@ async function captureLiveFrame(config: PrinterConnection["config"], timeoutMs =
 }
 
 export function registerCloudTools(server: McpServer, fleet: FleetManager, recipes = new PrintRecipes(), liveFrame = captureLiveFrame,
-    motionAgent: () => MotionAgent | undefined = getCloudAgent): void {
+    motionAgent: () => MotionAgent | undefined = getCloudAgent,
+    printAgent: () => (MotionAgent & { setAccessCode(code: string): void }) | undefined = getCloudAgent): void {
   const remainingGrams = z.number().finite().nonnegative().optional().describe("Measured or estimated net filament grams remaining on the explicitly selected spool (exclude spool weight)");
   const trayIndex = z.number().int().min(0).max(15);
+  const mappingParam = amsMappingInput.describe("Multi-colour plates: project filament number (1-based, as in Bambu Studio) -> AMS tray index (0 = A1, 4 = B1 ... 15 = D4), one entry per filament the plate uses, e.g. {\"2\": 9, \"5\": 3}. Omit on preflight_print for suggestions.");
   const plateIndex = z.number().int().min(1).safe();
   const errorResult = (error: unknown) => ({ ...text(error instanceof Error ? error.message : "Could not prepare print."), isError: true });
 
   // print_file only accepts a preview_id that preflight_print/prepare_reprint issued for this exact file,
-  // printer, plate and tray, within PREVIEW_TTL_MS, once. Nothing prints that was not sliced and shown first,
+  // printer, plate and trays, within PREVIEW_TTL_MS, once. Nothing prints that was not sliced and shown first,
   // whatever the client's approval settings.
   const PREVIEW_TTL_MS = 10 * 60 * 1000;
-  const previews = new Map<string, { file: string; sha256: string; printer: string; plate: number; ams_slot: number; expires: number }>();
-  const issuePreview = async (file: string, printer: string, plate: number, ams_slot: number) => {
+  const previews = new Map<string, { file: string; sha256: string; printer: string; plate: number; selection: string; expires: number }>();
+  const issuePreview = async (file: string, printer: string, plate: number, selection: string) => {
     const now = Date.now();
     for (const [k, v] of previews) if (v.expires <= now) previews.delete(k);
     const id = randomUUID();
-    previews.set(id, { file, sha256: await fileSha256(file), printer, plate, ams_slot, expires: now + PREVIEW_TTL_MS });
+    previews.set(id, { file, sha256: await fileSha256(file), printer, plate, selection, expires: now + PREVIEW_TTL_MS });
     return id;
   };
 
-  async function preflight(args: { file: string; printer?: string; plate?: number; ams_slot?: number; remaining_g?: number },
+  async function withPlateImage(summary: string, abs: string, plate: number) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bambu-preflight-"));
+    try {
+      const png = path.join(dir, "plate.png");
+      const rendered = await run("python3", [path.join(ROOT, "scripts", "render_plate.py"), abs, png, "--plate", String(plate)], 120000);
+      if (rendered.code !== 0 || !fs.existsSync(png)) return text(`${summary}\nPreview image unavailable. Verify the plate visually in Bambu Studio.`);
+      return { content: [...text(summary).content, imageFile(png)] };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  async function preflight(args: { file: string; printer?: string; plate?: number; ams_slot?: number; ams_mapping?: AmsMappingInput; remaining_g?: number },
     saved?: { name: string; original: string; sha256: string; ams_slot: number }) {
-    const { file, printer, plate = 1, ams_slot, remaining_g } = args;
+    const { file, printer, plate = 1, ams_slot, ams_mapping, remaining_g } = args;
+    if (ams_mapping && ams_slot !== undefined) throw new Error("Use ams_slot for a single-filament plate or ams_mapping for several, not both.");
+    if (ams_mapping && remaining_g !== undefined) throw new Error("remaining_g compares one spool. Omit it with ams_mapping.");
     if (remaining_g !== undefined && ams_slot === undefined) throw new Error("Select an explicit AMS tray before entering spool weight.");
     const abs = path.resolve(file);
     const info = await inspectSlice(abs, plate);
+    const used = usedFilaments(info);
+    if (ams_mapping || !onlyFilamentOne(used)) {
+      if (ams_slot !== undefined) requireSingleFilament(info);
+      return multiPreflight(abs, plate, info, printer, ams_mapping);
+    }
     const conn = one(fleet, printer);
     const status = await conn.mqtt.requestStatus().catch(() => undefined);
     const check = assessFilament(info, status, ams_slot, remaining_g);
@@ -193,7 +235,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
     const reviewable = !(check.slot === undefined || check.shortage || check.mismatch);
     // a tray the user picked explicitly can still be sent after they have checked the warning shown here
     const preview_id = check.slot !== undefined && (reviewable || ams_slot !== undefined)
-      ? await issuePreview(abs, conn.config.id, plate, check.slot) : undefined;
+      ? await issuePreview(abs, conn.config.id, plate, selectionKey(check.slot, undefined)) : undefined;
     const summary = [
       ...(saved ? [`Recipe: ${saved.name} · previous tray: ${slotLabel(saved.ams_slot)} (rechecked below)`] : []),
       `File: ${saved?.original ?? path.basename(abs)} · plate ${plate}`,
@@ -205,15 +247,41 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
         "The preview_id works once, for these exact options, for 10 minutes."]),
       ...(reviewable || !preview_id ? [] : [`Only after checking the warning above with the user: preview_id ${preview_id} (once, these exact options, 10 minutes).`]),
     ].join("\n");
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bambu-preflight-"));
-    try {
-      const png = path.join(dir, "plate.png");
-      const rendered = await run("python3", [path.join(ROOT, "scripts", "render_plate.py"), abs, png, "--plate", String(plate)], 120000);
-      if (rendered.code !== 0 || !fs.existsSync(png)) return text(`${summary}\nPreview image unavailable. Verify the plate visually in Bambu Studio.`);
-      return { content: [...text(summary).content, imageFile(png)] };
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    return withPlateImage(summary, abs, plate);
+  }
+
+  /** A plate with several filaments (or one that is not filament 1): one tray per used filament. */
+  async function multiPreflight(abs: string, plate: number, info: SliceInfo, printer?: string, ams_mapping?: AmsMappingInput) {
+    const filaments = info.filaments ?? [];
+    const count = info.filament_count ?? 0;
+    const explicit = ams_mapping ? resolveMapping(ams_mapping, usedFilaments(info), count) : undefined;
+    const conn = one(fleet, printer);
+    const status = await conn.mqtt.requestStatus().catch(() => undefined);
+    const checks = filaments.map((f) => ({ f, check: assessFilament(
+      { filament_type: f.type, filament_color: f.color, estimated_g: f.used_g }, status, explicit?.get(f.id)) }));
+    const complete = checks.every(({ check }) => check.slot !== undefined);
+    const mapping: AmsMapping | undefined = complete ? new Map(checks.map(({ f, check }) => [f.id, check.slot!])) : undefined;
+    const reviewable = complete && !checks.some(({ check }) => check.mismatch);
+    const preview_id = mapping && (reviewable || explicit)
+      ? await issuePreview(abs, conn.config.id, plate, selectionKey(undefined, mapping)) : undefined;
+    const grams = checks.reduce((sum, { check }) => sum + (check.estimate ?? 0), 0);
+    const shown = mapping && mappingObject(mapping);
+    const summary = [
+      `File: ${path.basename(abs)} · plate ${plate}`,
+      `Printer: ${conn.config.name} (${conn.config.id})`,
+      `Slice: ${info.model_id || "model not declared"} · uses filament ${filaments.map((f) => f.id).join(", ")} of ${count} in the project`,
+      ...checks.map(({ f, check }) => `Filament ${f.id}: ${check.expected ?? "material unknown"} · ${check.expectedColor ?? "colour unknown"} · ${
+        check.estimate === undefined ? "weight unknown" : `${check.estimate} g`} -> ${check.slot === undefined ? "no tray"
+        : `${explicit ? "selected" : "suggested"} tray ${slotLabel(check.slot)} (index ${check.slot}) · reported ${check.tray?.material ?? "unknown material"} · ${check.tray?.color ?? "unknown colour"}`}. ${check.guidance}`),
+      shown ? `AMS mapping (filament -> tray): ${Object.entries(shown).map(([id, tray]) => `${id} -> ${slotLabel(tray)}`).join(", ")}`
+        : `Choose a tray for every filament with ams_mapping, e.g. ${JSON.stringify(Object.fromEntries(filaments.map((f) => [f.id, "<tray>"])))}.`,
+      grams > 0 ? `Estimated filament: ${Math.round(grams * 100) / 100} g in total. Enough filament: unknown.` : "Slicer weight estimate unavailable.",
+      "Nothing was uploaded or started. Confirm each tray, physical spool and clear bed before sending.",
+      ...(!reviewable ? [] : [`Review these print options: ${JSON.stringify({ file: abs, printer: conn.config.id, plate, ams_mapping: shown, preview_id })}`,
+        "The preview_id works once, for these exact options, for 10 minutes."]),
+      ...(reviewable || !preview_id ? [] : [`Only after checking the warning above with the user: preview_id ${preview_id} (once, these exact options, 10 minutes).`]),
+    ].join("\n");
+    return withPlateImage(summary, abs, plate);
   }
 
   // ---------------------------------------------------------------- slicing & preview
@@ -317,12 +385,13 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
 
   server.tool(
     "preflight_print",
-    "Read-only preview of a single-filament sliced 3MF. Suggest one AMS tray only when material and colour match uniquely. Optionally compare slicer grams to your spool estimate. No upload or print.",
+    "Read-only preview of a sliced 3MF plate. For each filament the plate uses, suggest an AMS tray only when material and colour match uniquely, or check the trays you chose (ams_slot for a plate that uses filament 1 only, ams_mapping for any other plate). Optionally compare slicer grams to your spool estimate (single tray only). No upload or print.",
     {
       file: z.string().describe("Path to a sliced 3MF"),
       printer: z.string().optional().describe("Printer ID (omit if only one)"),
       plate: plateIndex.optional(),
       ams_slot: trayIndex.optional().describe("Choose an explicit tray or omit for a suggestion (0 = A1, 1 = A2)"),
+      ams_mapping: mappingParam.optional(),
       remaining_g: remainingGrams,
     },
     (args) => preflight(args).catch(errorResult),
@@ -333,7 +402,9 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
     plate: plateIndex.optional(), ams_slot: trayIndex,
   }, async ({ name, file, printer, plate = 1, ams_slot }) => {
     try {
-      await recipes.save(name, path.resolve(file), { printer: one(fleet, printer).config.id, plate, ams_slot }, inspectSlice);
+      await recipes.save(name, path.resolve(file), { printer: one(fleet, printer).config.id, plate, ams_slot }, async (saved, p) => {
+        if (!onlyFilamentOne(usedFilaments(await inspectSlice(saved, p)))) throw new Error("Recipes support plates that use filament 1 only.");
+      });
       return text(`Saved ${name} locally. Use prepare_reprint to check the file and current spool. Nothing was sent to print.`);
     } catch (error) { return errorResult(error); }
   });
@@ -357,11 +428,12 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
   // ---------------------------------------------------------------- printing (cloud mode)
   server.tool(
     "print_file",
-    "Submit one sliced .3mf plate to a Bambu printer in cloud mode using one AMS tray. Requires the preview_id from preflight_print (or prepare_reprint) for the same file, printer, plate and tray; it works once and expires after 10 minutes. Confirm the selection and a clear bed with the user first. Submission is not confirmation that printing started. Stop via Handy or the printer screen.",
+    "Submit one sliced .3mf plate to a Bambu printer in cloud mode: ams_slot for a plate that uses filament 1 only, ams_mapping (a tray for every filament the plate uses) for multi-colour plates. Requires the preview_id from preflight_print (or prepare_reprint) for the same file, printer, plate and trays; it works once and expires after 10 minutes. Confirm the selection and a clear bed with the user first. Submission is not confirmation that printing started. Stop via Handy or the printer screen.",
     {
       file: z.string().describe("Absolute path of a sliced .3mf (from slice_for_print)"),
       printer: z.string().optional().describe("Printer ID (omit if only one)"),
       ams_slot: z.number().int().min(0).max(15).optional().describe("AMS tray index for filament 1: 0 = A1, 1 = A2 ... (default 0)"),
+      ams_mapping: mappingParam.optional(),
       plate: z.number().int().min(1).optional(),
       bed_leveling: z.boolean().optional().describe("Default true"),
       timelapse: z.boolean().optional().describe("Default false"),
@@ -369,10 +441,12 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       expected_sha256: z.string().regex(/^[a-f0-9]{64}$/).optional().describe("Use the fingerprint returned by prepare_reprint"),
       preview_id: z.string().describe("preview_id returned by preflight_print or prepare_reprint for these exact options"),
     },
-    async ({ file, printer, ams_slot, plate, bed_leveling, timelapse, name, expected_sha256, preview_id }) => {
+    async ({ file, printer, ams_slot, ams_mapping, plate, bed_leveling, timelapse, name, expected_sha256, preview_id }) => {
       const abs = path.resolve(file);
+      let arrays: ReturnType<typeof mappingArrays> | undefined;
       try {
-        await inspectSlice(abs, plate ?? 1);
+        const info = await inspectSlice(abs, plate ?? 1);
+        const mapping = plateMapping(info, ams_slot, ams_mapping);
         if (expected_sha256 && await fileSha256(abs) !== expected_sha256) throw new Error("The print file changed after the recipe preview. Nothing was submitted.");
         const shown = typeof preview_id === "string" ? previews.get(preview_id) : undefined;
         if (shown) previews.delete(preview_id);  // single use, even if the checks below fail
@@ -380,12 +454,13 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
           throw new Error("Run preflight_print first and pass its preview_id (it works once and expires after 10 minutes). Nothing was submitted.");
         }
         const target = one(fleet, printer).config.id;
-        if (shown.file !== abs || shown.printer !== target || shown.plate !== (plate ?? 1) || shown.ams_slot !== (ams_slot ?? 0)) {
-          throw new Error("These options differ from the preview (file, printer, plate or tray). Run preflight_print again. Nothing was submitted.");
+        if (shown.file !== abs || shown.printer !== target || shown.plate !== (plate ?? 1) || shown.selection !== selectionKey(ams_slot, mapping)) {
+          throw new Error("These options differ from the preview (file, printer, plate or trays). Run preflight_print again. Nothing was submitted.");
         }
         if (await fileSha256(abs) !== shown.sha256) throw new Error("The print file changed after the preview. Run preflight_print again. Nothing was submitted.");
+        arrays = mapping && mappingArrays(mapping, info.filament_count ?? 0);
       } catch (error) { return errorResult(error); }
-      const agent = getCloudAgent();
+      const agent = printAgent();
       if (!agent) return text("Cloud agent unavailable: build agent/ and install Bambu Studio (Flatpak) signed in. See README.");
       const conn = one(fleet, printer);
       agent.setAccessCode(conn.config.accessCode);
@@ -395,6 +470,8 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
         r = await agent.call("print", {
           dev: conn.config.serialNumber, ip: conn.config.host, file: abs, name: job,
           slot: ams_slot ?? 0, plate: plate ?? 1, level: bed_leveling !== false, timelapse: !!timelapse,
+          // multi-colour: the agent passes these to the plugin as PrintParams.ams_mapping / ams_mapping2
+          ...(arrays ? { ams_mapping: JSON.stringify(arrays.ams_mapping), ams_mapping2: JSON.stringify(arrays.ams_mapping2) } : {}),
         }, 15 * 60 * 1000);
       } catch (error) {
         if (error instanceof CloudAgentStartupError) return { ...text(`${error.message} No print was submitted by this call.`), isError: true };
