@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { registerCloudTools } from '../dist/tools/cloud.js';
+import { previewTarget, validPreview } from '../dist/camera-preview.js';
+
+const printer = { id: 'fixture', host: '192.168.1.2', serialNumber: '20P000000000000', accessCode: 'test1234' };
+
+test('direct reads require an X2D serial, private IPv4 and a LAN code', () => {
+  assert.ok(previewTarget(printer));
+  for (const invalid of [{ serialNumber: '20P' }, { serialNumber: '00M000000000000' },
+    { host: '127.0.0.1' }, { host: '172.32.0.1' }, { host: 'printer.local' }, { host: '10.0.0.1?port=80' },
+    { accessCode: undefined }, { accessCode: '' }, { accessCode: 'bad&key=value' }]) {
+    assert.equal(previewTarget({ ...printer, ...invalid }), false);
+  }
+});
+
+test('empty, truncated, oversized and non-JPEG replies are discarded', () => {
+  const data = Buffer.concat([Buffer.from([255, 216]), Buffer.alloc(128), Buffer.from([255, 217])]);
+  assert.ok(validPreview(data));
+  for (const bad of [null, Buffer.alloc(0), Buffer.alloc(1024), data.subarray(1), data.subarray(0, -1),
+    Buffer.concat([data, Buffer.alloc(8 * 1024 * 1024), data])]) assert.equal(validPreview(bad), false);
+});
+
+async function tools(t, live, preview) {
+  const server = new McpServer({ name: 'fixture', version: '1' });
+  const client = new Client({ name: 'client', version: '1' });
+  const fleet = { resolvePrinters: id => id === printer.id ? [{ config: printer }] : [] };
+  registerCloudTools(server, fleet, {}, live, undefined, undefined, preview);
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(b);
+  await client.connect(a);
+  return (name, source) => client.callTool({ name, arguments: { printer: printer.id, source } });
+}
+
+test('preview is labelled and isolated from live snapshots and bed checks', async t => {
+  let previews = 0, live = 0;
+  const call = await tools(t, async () => {
+    live++;
+    return { type: 'image', mimeType: 'image/jpeg', data: 'YWJj' };
+  }, async config => {
+    assert.equal(config, printer);
+    previews++;
+    return Buffer.from('preview');
+  });
+  const r = await call('camera_snapshot', 'preview');
+  assert.match(r.content[0].text, /preview.*age unknown.*bed clearance/i);
+  assert.deepEqual(r.content[1], { type: 'image', mimeType: 'image/jpeg', data: 'cHJldmlldw==' });
+  assert.equal(live, 0);
+  assert.match((await call('camera_snapshot')).content[0].text, /Live frame/);
+  assert.equal((await call('check_bed_clear')).structuredContent.evidence, 'live_frame');
+  assert.equal(previews, 1);
+  assert.equal(live, 2);
+});
+
+test('a failed preview never substitutes another source or exposes plugin errors', async t => {
+  let live = 0;
+  const call = await tools(t, async () => { live++; }, async () => { throw Error('private'); });
+  const r = await call('camera_snapshot', 'preview');
+  assert.equal(r.isError, true);
+  assert.equal(r.content.length, 1);
+  assert.match(r.content[0].text, /preview unavailable/);
+  assert.doesNotMatch(r.content[0].text, /private/);
+  assert.equal(live, 0);
+});

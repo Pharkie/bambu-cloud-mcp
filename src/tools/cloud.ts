@@ -8,6 +8,7 @@ import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { FleetManager, PrinterConnection } from "../fleet-manager.js";
+import { capturePreview } from "../camera-preview.js";
 import { inspectionProfile } from "../bed-inspection-models.js";
 import { pythonBin } from "../python.js";
 import { CloudAgentStartupError, getCloudAgent } from "../cloud-agent.js";
@@ -187,7 +188,8 @@ async function captureLiveFrame(config: PrinterConnection["config"], timeoutMs =
 
 export function registerCloudTools(server: McpServer, fleet: FleetManager, recipes = new PrintRecipes(), liveFrame = captureLiveFrame,
     motionAgent: () => MotionAgent | undefined = getCloudAgent,
-    printAgent: () => (MotionAgent & { setAccessCode(code: string): void }) | undefined = getCloudAgent): void {
+    printAgent: () => (MotionAgent & { setAccessCode(code: string): void }) | undefined = getCloudAgent,
+    previewFrame = capturePreview): void {
   const remainingGrams = z.number().finite().nonnegative().optional().describe("Measured or estimated net filament grams remaining on the explicitly selected spool (exclude spool weight)");
   const trayIndex = z.number().int().min(0).max(15);
   const mappingParam = amsMappingInput.describe("Multi-colour plates: project filament number (1-based, as in Bambu Studio) -> AMS tray index (0 = A1, 4 = B1 ... 15 = D4), one entry per filament the plate uses, e.g. {\"2\": 9, \"5\": 3}. Omit on preflight_print for suggestions.");
@@ -672,10 +674,18 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
 
   server.tool(
     "camera_snapshot",
-    "Take a still from the printer's chamber camera. Uses the live RTSPS stream if 'LAN Only Liveview' happens to be on; otherwise reads the camera recording the printer writes to its SD card while printing (X1 and H2 series, which keep chamber recordings in /ipcam; no setting change needed, a few seconds behind live). When the printer is idle it returns the last recorded frame and says how old it is.",
-    { printer: z.string().optional() },
-    async ({ printer }) => {
+    "Take a chamber still. By default try live video then an SD recording, which can be old when idle. On X2D, source=preview gets a photo directly over LAN even with LAN Only Liveview off. Capture time unknown. Never use previews for bed clearance.",
+    { printer: z.string().optional(), source: z.enum(["auto", "preview"]).optional() },
+    async ({ printer, source }) => {
       const conn = one(fleet, printer);
+      if (source === "preview") {
+        const bytes = await previewFrame(conn.config).catch(() => null);
+        if (!bytes) return { ...text("X2D preview unavailable. Check the preview helper, Studio plugin, printer certificate and LAN settings."), isError: true };
+        return { content: [
+          { type: "text", text: `Chamber preview from ${conn.config.name || conn.config.id}. Age unknown. Do not use for bed clearance.` },
+          { type: "image", data: bytes.toString("base64"), mimeType: "image/jpeg" },
+        ] as Content[] };
+      }
       const out = path.join(os.tmpdir(), `bambu_cam_${Date.now()}.jpg`);
       const name = conn.config.name || conn.config.id;
       let hint = "";

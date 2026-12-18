@@ -78,7 +78,7 @@ Spool weight checks (`remaining_g`) and recipes support single-filament plates. 
 | --- | --- |
 | Models | `makerworld_search`, `makerworld_model`, `makerworld_download`, `analyze_model` |
 | Slicing and printing | `slice_for_print`, `preview_plate`, `preflight_print`, `print_file`; `start_print` and `start_prints` for SD files in LAN mode |
-| Monitoring | `get_status`, `get_version`, `print_history`, `camera_snapshot`, `check_bed_clear`, `bed_inspection_capabilities` |
+| Monitoring | [Direct X2D snapshots](#direct-x2d-snapshots), `get_status`, `get_version`, `print_history`, `camera_snapshot`, `check_bed_clear`, `bed_inspection_capabilities` |
 | AMS | `get_status` (every unit and tray), `preflight_print` tray check, `print_file` with `ams_slot` or `ams_mapping`; `change_filament` and `unload_filament` in LAN mode |
 | Control | `pause_print`, `resume_print`, `stop_print`, `set_light`; additional hardware and G-code controls in LAN mode |
 | Files and fleet | `list_files`, `upload_file`, `download_file`, `delete_file`, `list_printers`, `add_printer`, `remove_printer`, `reconnect_printer` |
@@ -106,6 +106,16 @@ The assistant knows what's loaded in every AMS and checks it against the slice b
 
 - Dual-nozzle printers: Bambu Studio also sends a `nozzle_mapping`. This server leaves it empty; on the H2C the printer picked the extruders itself, but other dual-nozzle models are untested.
 - Setting a tray's filament type and colour from the assistant is [up for grabs](https://github.com/abdel-darwish-27/bambu-cloud-mcp/issues/3).
+
+## Direct X2D snapshots
+
+**Get a 1080p chamber photo over your LAN, even with LAN Only Liveview off.** Studio can stay closed. You don’t need a Bambu Cloud login or an SD recording, and you can keep using Handy.
+
+Call `camera_snapshot` with `{"printer":"your-printer-id","source":"preview"}`. It reads the X2D's preview JPEG directly, skipping video startup. The printer supplies no capture timestamp, so the result says “Age unknown”. Bed checks never use this image. Omit `source` for the usual live and recording paths.
+
+- Build with `make -C agent bambu_preview` and `npm run build`. Use the printer's private IPv4 address, serial and LAN access code. Ports 8883 and 6000 must be reachable.
+- On macOS the helper uses the standard Bambu Studio installation. On Linux it looks for the Flatpak user's networking plugin. Set `BAMBU_PREVIEW_CA` to the absolute path of Studio's `printer.cer` (under `files/share/BambuStudio/cert/` in the Flatpak installation). If needed set `BAMBU_PREVIEW_PLUGIN` to the absolute path of your trusted Studio networking library with its dependencies alongside.
+- Tested on an X2D with networking plugin 02.09.02.50. The server checks the printer certificate and serial before the plugin opens a separate LAN connection. The helper uses a temporary empty profile and passes the JPEG in memory.
 
 ## Live bed inspection
 

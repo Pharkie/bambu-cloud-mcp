@@ -4,6 +4,7 @@ dist/
 *.tsbuildinfo
 .mcp.json
 agent/bambu_agent
+agent/bambu_preview
 __pycache__/
 
 # local planning-tool output
