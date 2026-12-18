@@ -1,0 +1,117 @@
+import { execFile } from "child_process";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+
+export interface Studio {
+  kind: "flatpak" | "native";
+  bin: string;
+  configDir: string;
+}
+
+export function whichOnPath(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  for (const d of (env.PATH ?? "").split(path.delimiter)) {
+    if (!d) continue;
+    const p = path.resolve(d, name);
+    try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p; } catch {}
+  }
+  return undefined;
+}
+
+export function resolveStudio(
+  env: NodeJS.ProcessEnv = process.env,
+  home = os.homedir(),
+  which: (name: string) => string | undefined = (n) => whichOnPath(n, env),
+  exists: (p: string) => boolean = fs.existsSync,
+): Studio {
+  let kind: Studio["kind"] = "flatpak";
+  let bin = "flatpak";
+  if (env.BAMBU_STUDIO_BIN) {
+    const v = env.BAMBU_STUDIO_BIN;
+    kind = "native";
+    bin = v.includes("/") ? path.resolve(v) : which(v) ?? v;
+  } else if (!which("flatpak") || !exists(path.join(home, ".var/app/com.bambulab.BambuStudio"))) {
+    const native = which("bambu-studio");
+    if (native) { kind = "native"; bin = native; }
+  }
+  const configDir = env.BAMBU_STUDIO_CONFIG ||
+    (kind === "flatpak" ? path.join(home, ".var/app/com.bambulab.BambuStudio/config/BambuStudio") : path.join(home, ".config/BambuStudio"));
+  return { kind, bin, configDir };
+}
+
+export function slicerCommand(studio: Studio, args: string[], home = os.homedir()): [string, string[]] {
+  return studio.kind === "flatpak"
+    ? ["flatpak", ["run", "--command=bambu-studio", `--filesystem=${home}`, "com.bambulab.BambuStudio", ...args]]
+    : [studio.bin, args];
+}
+
+// Bambu's networking plugin bundles an OpenSSL that can't find the distro's CA store, so cloud HTTPS fails
+// outside the Flatpak runtime unless it is pointed at one.
+const CA_BUNDLES = [
+  "/etc/ssl/certs/ca-certificates.crt", // Debian, Ubuntu, Arch
+  "/etc/pki/tls/certs/ca-bundle.crt", // Fedora, RHEL
+  "/etc/ssl/ca-bundle.pem", // openSUSE
+  "/etc/ssl/cert.pem", // Alpine
+];
+
+export function caBundleEnv(env: NodeJS.ProcessEnv = process.env, exists: (f: string) => boolean = fs.existsSync): Record<string, string> {
+  if (env.SSL_CERT_FILE || env.SSL_CERT_DIR) return {};
+  const f = CA_BUNDLES.find(exists);
+  return f ? { SSL_CERT_FILE: f } : {};
+}
+
+const CERT = path.join("cert", "slicer_base64.cer");
+
+function isAppImage(bin: string): boolean {
+  const fd = fs.openSync(bin, "r");
+  try {
+    const b = Buffer.alloc(11);
+    fs.readSync(fd, b, 0, 11, 0);
+    return b[8] === 0x41 && b[9] === 0x49 && b[10] === 0x02;
+  } finally { fs.closeSync(fd); }
+}
+
+const defaultExec = (bin: string, args: string[], cwd: string) =>
+  new Promise<void>((resolve, reject) =>
+    execFile(bin, args, { cwd, timeout: 120000 }, (e, _o, err) => (e ? reject(new Error(`${e.message} ${err}`.trim())) : resolve())));
+
+// The agent's BAMBU_RES: the Bambu Studio resources dir holding cert/slicer_base64.cer.
+export async function studioResources(
+  studio: Studio,
+  env: NodeJS.ProcessEnv = process.env,
+  home = os.homedir(),
+  exec: (bin: string, args: string[], cwd: string) => Promise<void> = defaultExec,
+): Promise<string> {
+  if (env.BAMBU_STUDIO_RESOURCES) return env.BAMBU_STUDIO_RESOURCES;
+  if (studio.kind === "flatpak") return "/app/share/BambuStudio";
+  const hint = "Set BAMBU_STUDIO_RESOURCES to the Bambu Studio resources folder (the one containing cert/slicer_base64.cer).";
+  let st: fs.Stats;
+  const notFound = new Error(`Bambu Studio binary not found: ${studio.bin}. ${hint}`);
+  try { st = fs.statSync(studio.bin); } catch { throw notFound; }
+  if (!st.isFile()) throw notFound;
+  let appImage: boolean;
+  try { appImage = isAppImage(studio.bin); } catch (e) { throw new Error(`Cannot read Bambu Studio binary ${studio.bin}: ${(e as Error).message}. ${hint}`); }
+  if (appImage) {
+    const cache = path.join(home, ".bambu-mcp", "studio-res", `${st.size}-${Math.floor(st.mtimeMs)}`);
+    const res = path.join(cache, "squashfs-root", "resources");
+    if (!fs.existsSync(path.join(res, CERT))) {
+      // extract beside the cache and rename into place, so a crash or a concurrent run never leaves a half-filled cache
+      fs.mkdirSync(path.dirname(cache), { recursive: true, mode: 0o700 });
+      const tmp = fs.mkdtempSync(cache + ".tmp-");
+      try {
+        await exec(studio.bin, ["--appimage-extract", "resources/cert/*"], tmp);
+        if (!fs.existsSync(path.join(tmp, "squashfs-root", "resources", CERT))) throw new Error(`Could not extract certificates from ${studio.bin}. ${hint}`);
+        fs.renameSync(tmp, cache);
+      } catch (e) {
+        fs.rmSync(tmp, { recursive: true, force: true });
+        if (!fs.existsSync(path.join(res, CERT))) throw e; // else another process won the race
+      }
+    }
+    return res;
+  }
+  const dir = path.dirname(fs.realpathSync(studio.bin));
+  const found = [path.join(dir, "..", "resources"), path.join(dir, "..", "share", "BambuStudio"), "/usr/share/BambuStudio"]
+    .find((c) => fs.existsSync(path.join(c, CERT)));
+  if (!found) throw new Error(`Could not find Bambu Studio's resources next to ${studio.bin}. ${hint}`);
+  return found;
+}

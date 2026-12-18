@@ -11,9 +11,14 @@ usage:
                     --filament "Bambu PLA Basic @BBL X1C" [--out ~/.bambu-mcp/presets]
   export-presets.py --list            # show available preset names
 """
-import argparse, glob, json, os, sys
+import argparse, glob, json, os, re, sys
 
-STUDIO = os.path.expanduser("~/.var/app/com.bambulab.BambuStudio/config/BambuStudio")
+_FLATPAK = os.path.expanduser("~/.var/app/com.bambulab.BambuStudio/config/BambuStudio")
+# BAMBU_STUDIO_CONFIG; else a standalone install's if BAMBU_STUDIO_BIN forces one (as the server does);
+# else the Flatpak config if it exists; else a standalone install's
+STUDIO = os.environ.get("BAMBU_STUDIO_CONFIG") or (
+    _FLATPAK if os.path.isdir(_FLATPAK) and not os.environ.get("BAMBU_STUDIO_BIN")
+    else os.path.expanduser("~/.config/BambuStudio"))
 
 
 def roots(kind):
@@ -75,7 +80,11 @@ def check_machine(j):
     """Bambu machines must get their own start G-code. Without it the CLI silently falls back to a
     generic one (moves Z before homing, purges at 205 C), which can fail Z homing on the printer."""
     g = j.get("machine_start_gcode", "")
-    if j.get("printer_model", "").startswith("Bambu Lab") and ";===== machine:" not in g:
+    # same rule as src/start-gcode.ts: old ";===== machine: X1 ===" marker, or the newer ";=== X2D start gcode ==="
+    # banner plus a real (non-comment) AMS command M620; the generic fallback has neither
+    bambu = ";===== machine:" in g or (re.search(r"^;=+ *\S[^\n]*start gcode *=+", g, re.M | re.I)
+                                      and re.search(r"^[ \t]*M620\b", g, re.M))
+    if j.get("printer_model", "").startswith("Bambu Lab") and not bambu:
         raise SystemExit(f"machine preset {j.get('name')!r} resolved without Bambu's start G-code; "
                          "refusing to write it (please report this)")
 
@@ -93,8 +102,9 @@ def main():
 
     if a.list:
         if not os.path.isdir(os.path.join(STUDIO, "system")):
-            raise SystemExit(f"No Bambu Studio presets found in {STUDIO}. Install Bambu Studio from "
-                             "Flathub and open it once so it downloads its system presets.")
+            raise SystemExit(f"No Bambu Studio presets found in {STUDIO}. Install Bambu Studio "
+                             "(Flathub or standalone), open it once so it downloads its system presets, or set "
+                             "BAMBU_STUDIO_CONFIG to its config folder.")
         for kind in ("machine", "process", "filament"):
             names = sorted({j["name"] for j in all_presets(kind) if j.get("instantiation", "true") != "false"})
             print(f"## {kind} ({len(names)})")
