@@ -295,10 +295,13 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       out_dir: z.string().optional().describe("Output folder (default ~/.bambu-mcp/work/<name>)"),
       brim_width_mm: z.number().min(0).max(20).optional().describe("Outer brim width in mm, 0 = none (default: preset)"),
       overrides: z.record(z.string(), z.string()).optional().describe("Extra process settings to override, e.g. {\"sparse_infill_density\":\"25%\",\"wall_loops\":\"4\"}"),
+      ams_slot: z.number().int().min(0).max(15).optional().describe("Slice with the colour of this AMS tray (0 = A1 ... 15 = D4), " +
+        "read live from the printer, so the preview and preflight match the spool. Default: the filament preset's colour."),
+      printer: z.string().optional().describe("Printer to read ams_slot from (omit if only one)"),
       arrange: z.boolean().optional().describe("Default true: auto-arrange every part (may spill onto a second plate). " +
         "false keeps a hand-made layout: pass one STL/3MF with all parts already placed; the group is centred on the bed."),
     },
-    async ({ files, name, out_dir, brim_width_mm, overrides, arrange }) => {
+    async ({ files, name, out_dir, brim_width_mm, overrides, arrange, ams_slot, printer }) => {
       for (const f of ["machine.json", "process.json", "filament.json"]) {
         if (!fs.existsSync(path.join(PRESET_DIR, f))) return text(`Missing preset ${path.join(PRESET_DIR, f)}. See README: Presets.`);
       }
@@ -341,12 +344,32 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
         fs.copyFileSync(abs, copy);
         return copy;
       });
+      // Colour the slice like the chosen tray so previews and preflight compare like with like.
+      let filamentFile = path.join(PRESET_DIR, "filament.json");
+      let trayNote = "";
+      if (ams_slot !== undefined) {
+        let conn: PrinterConnection;
+        try { conn = one(fleet, printer); } catch (e: any) { return text(e.message); }
+        const st: any = await conn.mqtt.requestStatus().catch(() => undefined);
+        const tray = (st?.ams?.ams ?? []).find((u: any) => Number(u.id) === Math.floor(ams_slot / 4))
+          ?.tray?.find((t: any) => Number(t.id) === ams_slot % 4);
+        const rgb = String(tray?.tray_color ?? "").match(/^([0-9a-f]{6})/i)?.[1];
+        if (!rgb) return text(`Tray ${slotLabel(ams_slot)} reports no filament colour. Check the AMS or slice without ams_slot.`);
+        const fil = JSON.parse(fs.readFileSync(filamentFile, "utf8"));
+        fil.filament_colour = [`#${rgb.toUpperCase()}`];
+        filamentFile = path.join(dir, "filament.json");
+        fs.writeFileSync(filamentFile, JSON.stringify(fil, null, 1));
+        const presetType = String([].concat(fil.filament_type ?? [])[0] ?? "").toUpperCase();
+        const trayType = String(tray?.tray_type ?? "").toUpperCase();
+        trayNote = `\nColour from tray ${slotLabel(ams_slot)}: ${trayType || "unknown material"} #${rgb.toUpperCase()}.` +
+          (presetType && trayType && presetType !== trayType ? ` The filament preset is ${presetType}, not ${trayType}: check the preset before printing.` : "");
+      }
       const out3mf = `${base}.3mf`;
       try { fs.unlinkSync(path.join(dir, "result.json")); } catch {}
       const r = await run("flatpak", [
         "run", "--command=bambu-studio", `--filesystem=${os.homedir()}`, "com.bambulab.BambuStudio",
         "--load-settings", `${path.join(PRESET_DIR, "machine.json")};${proc}`,
-        "--load-filaments", path.join(PRESET_DIR, "filament.json"),
+        "--load-filaments", filamentFile,
         "--arrange", arrange === false ? "0" : "1", "--orient", "0", "--slice", "0",
         "--export-3mf", out3mf, "--outputdir", dir, ...staged,
       ], 20 * 60 * 1000);
@@ -364,7 +387,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       const file = path.join(dir, out3mf);
       const png = path.join(dir, `${base}_preview.png`);
       const pr = await run(pythonBin(), [path.join(ROOT, "scripts", "render_plate.py"), file, png], 120000);
-      const content: Content[] = [{ type: "text", text: `Sliced: ${file}\n${summary}` }];
+      const content: Content[] = [{ type: "text", text: `Sliced: ${file}\n${summary}${trayNote}` }];
       if (pr.code === 0 && fs.existsSync(png)) content.push(imageFile(png));
       return { content };
     },

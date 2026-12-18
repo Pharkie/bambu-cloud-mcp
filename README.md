@@ -64,6 +64,7 @@ Run `preflight_print` to see the selected plate, the matched AMS tray and a fila
 
 - **Check the spool:** `preflight_print` previews a sliced plate and suggests a tray only if the printer reports one matching material and colour. Supply `remaining_g` and an explicit tray to compare your estimate of net filament left with the slicer's estimate. Without both weights, sufficiency is unknown.
 - **Print in several colours:** map each filament on the plate to an AMS tray with `ams_mapping`. See [AMS and multi-colour](#ams-and-multi-colour).
+- **Many parts, one plate:** `slice_for_print` auto-arranges and says when parts spill onto a second plate. To keep them together, lay them out in one STL or 3MF and pass `arrange: false`.
 - **Make another:** `save_print_recipe` keeps a local copy of the exact sliced 3MF, selected plate, printer and previous tray. `list_print_recipes` finds saved names. `prepare_reprint` checks the archived file and current AMS before showing a new preview. Keep separate names for different versions.
 
 Spool weight checks (`remaining_g`) and recipes support single-filament plates. They never upload or start a print. Confirm the actual spool and a clear bed before sending.
@@ -91,7 +92,7 @@ The assistant knows what's loaded in every AMS and checks it against the slice b
 <img src="docs/ams.png" width="100%" alt="get_status lists AMS 1 trays A1 to A4 with material and colour; preflight_print maps filament 1 to tray A1 and warns that the colour differs from the slice">
 
 - **See every tray:** `get_status` names each unit (AMS A to D, AMS HT) and lists every tray with material, colour, remaining % on RFID-tagged spools, plus the unit's temperature, humidity and drying status, the external spool and which tray is feeding.
-- **Checked before printing:** `preflight_print` reads which filaments the plate uses, suggests a tray for each one only when exactly one matches material and colour, and warns when what's loaded differs from the slice.
+- **Checked before printing:** `preflight_print` reads which filaments the plate uses, suggests a tray for each one only when exactly one matches material and colour, and warns when what's loaded differs from the slice. Pass `ams_slot` to `slice_for_print` as well and the slice takes that tray's live colour, so the check compares like with like.
 - **One colour:** pass `ams_slot` (0 = A1, 1 = A2 ... 15 = D4).
 - **Several colours:** pass `ams_mapping` from the project filament number, as Bambu Studio shows it, to a tray, one entry for each filament the plate uses. For example, `{"2": 9, "5": 3}` takes filament 2 from C2 and filament 5 from A4. `preflight_print` refuses a mapping with a missing or unused filament, and `print_file` must repeat the mapping it showed. The job goes out with the same `ams_mapping` and `ams_mapping2` arrays Bambu Studio sends.
 - **Up to four AMS units** (16 trays) per printer.
