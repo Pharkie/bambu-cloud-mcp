@@ -79,7 +79,12 @@ export class BambuMQTTClient {
       this.client = mqtt.connect(options);
 
       this.client.on("connect", () => {
-        if (settled) return;
+        if (settled) {
+          // mqtt.js reconnected by itself (e.g. another client took the printer's connection): mark it usable again
+          this.connected = true;
+          console.error(`MQTT reconnected to ${this.config.host}`);
+          return;
+        }
         settled = true;
         clearTimeout(overallTimeout);
         this.connected = true;

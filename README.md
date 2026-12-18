@@ -100,12 +100,11 @@ The assistant knows what's loaded in every AMS and checks it against the slice b
 **Tested so far**
 
 - X1 with one AMS: status, tray checks, and sending a job with a mapping.
-- H2C with four AMS 2 Pro units (community): status and a three-colour preflight.
+- H2C with four AMS 2 Pro units (community): status, and a real three-colour print through `print_file` (filaments 1, 8 and 16 from D1, B3 and D4, on both extruders) that finished cleanly.
 
 **Not yet**
 
-- A full multi-colour print through `print_file` hasn't been confirmed on hardware.
-- Dual-nozzle printers (H2D, H2C): Bambu Studio also sends a `nozzle_mapping`, which this server doesn't send yet.
+- Dual-nozzle printers: Bambu Studio also sends a `nozzle_mapping`. This server leaves it empty; on the H2C the printer picked the extruders itself, but other dual-nozzle models are untested.
 - Setting a tray's filament type and colour from the assistant is [up for grabs](https://github.com/abdel-darwish-27/bambu-cloud-mcp/issues/3).
 
 ## Live bed inspection
