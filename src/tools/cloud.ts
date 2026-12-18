@@ -288,15 +288,17 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
   // ---------------------------------------------------------------- slicing & preview
   server.tool(
     "slice_for_print",
-    "Slice STL/3MF/STEP models with the Bambu Studio command line using saved presets (machine.json, process.json, filament.json in ~/.bambu-mcp/presets). All parts are arranged on one plate. Returns the sliced .3mf, print time, filament grams and a toolpath preview image.",
+    "Slice STL/3MF/STEP models with the Bambu Studio command line using saved presets (machine.json, process.json, filament.json in ~/.bambu-mcp/presets). Parts are auto-arranged (if they don't fit, extra plates are made; say so before printing) unless arrange is false. Returns the sliced .3mf, print time, filament grams and a toolpath preview image.",
     {
       files: z.array(z.string()).min(1).describe("Absolute paths of models (repeat a path for copies)"),
       name: z.string().optional().describe("Output name, e.g. bracket.3mf (default: first file's name)"),
       out_dir: z.string().optional().describe("Output folder (default ~/.bambu-mcp/work/<name>)"),
       brim_width_mm: z.number().min(0).max(20).optional().describe("Outer brim width in mm, 0 = none (default: preset)"),
       overrides: z.record(z.string(), z.string()).optional().describe("Extra process settings to override, e.g. {\"sparse_infill_density\":\"25%\",\"wall_loops\":\"4\"}"),
+      arrange: z.boolean().optional().describe("Default true: auto-arrange every part (may spill onto a second plate). " +
+        "false keeps a hand-made layout: pass one STL/3MF with all parts already placed; the group is centred on the bed."),
     },
-    async ({ files, name, out_dir, brim_width_mm, overrides }) => {
+    async ({ files, name, out_dir, brim_width_mm, overrides, arrange }) => {
       for (const f of ["machine.json", "process.json", "filament.json"]) {
         if (!fs.existsSync(path.join(PRESET_DIR, f))) return text(`Missing preset ${path.join(PRESET_DIR, f)}. See README: Presets.`);
       }
@@ -345,7 +347,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
         "run", "--command=bambu-studio", `--filesystem=${os.homedir()}`, "com.bambulab.BambuStudio",
         "--load-settings", `${path.join(PRESET_DIR, "machine.json")};${proc}`,
         "--load-filaments", path.join(PRESET_DIR, "filament.json"),
-        "--arrange", "1", "--orient", "0", "--slice", "0",
+        "--arrange", arrange === false ? "0" : "1", "--orient", "0", "--slice", "0",
         "--export-3mf", out3mf, "--outputdir", dir, ...staged,
       ], 20 * 60 * 1000);
       let summary: string;
@@ -354,6 +356,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
         const plates = (res.sliced_plates || []).map((pl: any) =>
           `plate ${pl.id}: ${Math.round(pl.main_predication / 60)} min, ${(pl.filaments?.[0]?.total_used_g ?? 0).toFixed(1)} g`);
         summary = `${res.error_string}\n${plates.join("\n")}`;
+        if (plates.length > 1) summary += `\nThe parts did not fit on one plate (${plates.length} plates). To keep them together, lay them out yourself in one STL/3MF and slice with arrange: false.`;
         if (res.return_code !== 0) return text(`Slicing failed: ${res.error_string}`);
       } catch {
         return text(`Slicing failed (exit ${r.code}).\n${(r.err || r.out).slice(-1500)}`);
