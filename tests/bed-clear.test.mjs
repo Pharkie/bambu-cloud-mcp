@@ -12,7 +12,7 @@ import { inspectionProfile } from '../dist/bed-inspection-models.js';
 async function withTool(t, capture, mqtt, prefix = '00W', agent) {
   const server = new McpServer({ name: 'fixture', version: '1.0.0' });
   const client = new Client({ name: 'fixture-client', version: '1.0.0' });
-  const config = { id: 'fixture-x1', serialNumber: prefix + '0'.repeat(12), model: 'X1' };
+  const config = { id: 'fixture-x1', host: '192.168.1.100', serialNumber: prefix + '0'.repeat(12), model: 'X1' };
   registerCloudTools(server, { resolvePrinters: id => id === 'fixture-x1' ? [{ config, mqtt }] : [] }, {}, capture, () => agent);
   const [a, b] = InMemoryTransport.createLinkedPair();
   t.after(async () => { await client.close(); await server.close(); });
@@ -60,7 +60,7 @@ test('real MCP capture uses configured executable and discards output on failure
     await rm(dir, { recursive: true, force: true });
   });
   const jpeg = Buffer.concat([Buffer.from('ffd8', 'hex'), Buffer.alloc(128), Buffer.from('ffd9', 'hex')]);
-  const script = `#!${process.execPath}\nrequire('node:fs').writeFileSync(process.argv[2],Buffer.from('${jpeg.toString('hex')}','hex'));`;
+  const script = `#!${process.execPath}\nif (process.env.BAMBU_CAMERA_HOST !== '192.168.1.100' || process.env.BAMBU_CAMERA_EXPECTED_SERIAL !== '00W' + '0'.repeat(12)) process.exit(2);\nrequire('node:fs').writeFileSync(process.argv[2],Buffer.from('${jpeg.toString('hex')}','hex'));`;
   await writeFile(exe, script, { mode: 0o700 });
   process.env.BAMBU_STUDIO_CAMERA_CAPTURE = exe;
   process.env.BAMBU_STUDIO_CAMERA_PRINTER = 'fixture-x1';
@@ -73,6 +73,11 @@ test('real MCP capture uses configured executable and discards output on failure
   const failed = await call();
   assert.deepEqual(failed.structuredContent, { bed_clearance: 'unknown', evidence: 'unavailable' });
   assert.equal(failed.content.length, 1);
+  await writeFile(exe, `#!${process.execPath}\nconsole.error("BAMBU_CAMERA_CONNECT_90: private"); process.exit(1);`);
+  const retry = await call();
+  assert.equal(retry.structuredContent.evidence, 'unavailable');
+  assert.match(retry.content[0].text, /Play live video in Bambu Studio/);
+  assert.doesNotMatch(retry.content[0].text, /private/);
 });
 
 test('supervised inspection homes natively, verifies fresh telemetry, and only lowers the bed', async t => {

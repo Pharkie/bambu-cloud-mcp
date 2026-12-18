@@ -119,6 +119,13 @@ Use `bed_inspection_capabilities` to distinguish Y-moving beds from Z-moving pla
 
 Optional override: set `BAMBU_STUDIO_CAMERA_CAPTURE` to a trusted executable's absolute path and `BAMBU_STUDIO_CAMERA_PRINTER` to the printer ID to use your own capture command for that printer instead. It receives one argument, a private output path for a fresh JPEG, and must exit nonzero rather than return a cached image.
 
+**Experimental macOS snapshots.** Set `BAMBU_STUDIO_CAMERA_PRINTER` to your printer ID and `BAMBU_STUDIO_CAMERA_CAPTURE` to the absolute path of one of these scripts. Select the same printer in Studio, restart the MCP server and try `check_bed_clear`. Both options require Python and ffmpeg on PATH. The server passes the configured host and serial to the trusted command in `BAMBU_CAMERA_HOST` and `BAMBU_CAMERA_EXPECTED_SERIAL`.
+
+- **LAN Only Liveview** · [scripts/mac_lan_camera.py](scripts/mac_lan_camera.py) uses the X2D’s encrypted local stream on port 322. Use Python 3.10+ with OpenSSL 1.1.1+ and a private IPv4 printer address. Studio must be installed in Applications with the printer access code saved. The script checks the serial against the printer certificate on port 8883, requires that same certificate for video and passes only H.264 data to ffmpeg. Tested with Studio closed. LAN Only Liveview can be used alongside Bambu Handy and cloud printing. This script does not change printer settings.
+- **Studio virtual camera** · [scripts/mac_camera.py](scripts/mac_camera.py) uses Studio’s installed camera tools and current session. Keep `cameratools/url.txt` private. If connection error `-90` repeats, play the selected printer’s live video in Studio and retry. The adapter cannot renew the session itself.
+
+Remove the two settings to restore normal camera selection. The adapters only supply live frames. If live capture fails, `camera_snapshot` may still offer a labelled SD recording. `check_bed_clear` never uses recordings.
+
 **Supervised home, lower the bed, and look (X1).** On an X1 the toolhead hides the back of the plate, so a single frame is rarely enough. `home_and_inspect_bed` does what you would do at the printer. It homes the axes if needed, using Bambu's own signed homing command, and confirms X, Y and Z from fresh printer reports. Then it lowers the bed `lower_bed_mm` (default 30, max 60) so the toolhead stops hiding the plate, and returns a new live frame. No Studio and no extra setup are needed in cloud mode.
 
 - **Lowers only.** The bed never moves toward the nozzle. The move is Studio's own jog: firmware soft limits on, one relative Z move, previous mode restored. It goes through Bambu's networking plugin, which encrypts it to the printer's certificate and signs it, as cloud-mode firmware requires.

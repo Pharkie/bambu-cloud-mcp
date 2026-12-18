@@ -24,9 +24,9 @@ const MW = "https://makerworld.com/api/v1";
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] as Content[] });
 
-function run(cmd: string, args: string[], timeoutMs: number): Promise<{ code: number; out: string; err: string }> {
+function run(cmd: string, args: string[], timeoutMs: number, env = process.env): Promise<{ code: number; out: string; err: string }> {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 20 * 1024 * 1024 }, (e, stdout, stderr) => {
+    execFile(cmd, args, { env, timeout: timeoutMs, maxBuffer: 20 * 1024 * 1024 }, (e, stdout, stderr) => {
       const code = e ? (typeof (e as any).code === "number" ? (e as any).code : 1) : 0;
       resolve({ code, out: stdout || "", err: stderr || "" });
     });
@@ -146,6 +146,9 @@ async function lowerBed(agent: MotionAgent, serial: string, mm: number, uid: str
   return r?.send_rc === 0 && String(p?.result ?? "").toUpperCase() === "SUCCESS" && Number(p?.err_code ?? 0) === 0;
 }
 
+const studioRecovery = "Studio camera connection failed (-90). Play live video in Bambu Studio, then retry.";
+class StudioConnectionError extends Error {}
+
 async function captureLiveFrame(config: PrinterConnection["config"], timeoutMs = 30000): Promise<Content | null> {
   const base = path.join(os.homedir(), ".bambu-mcp", "tmp");
   fs.mkdirSync(base, { recursive: true, mode: 0o700 });
@@ -157,7 +160,11 @@ async function captureLiveFrame(config: PrinterConnection["config"], timeoutMs =
     if (external && config.id === process.env.BAMBU_STUDIO_CAMERA_PRINTER) {
       // optional operator override: a trusted local capture command for this printer
       if (!path.isAbsolute(external)) return null;
-      ok = (await run(external, [out], 12000)).code === 0;
+      const capture = await run(external, [out], 12000, {
+        ...process.env, BAMBU_CAMERA_HOST: config.host, BAMBU_CAMERA_EXPECTED_SERIAL: config.serialNumber ?? "",
+      });
+      if (capture.code && capture.err.startsWith("BAMBU_CAMERA_CONNECT_90:")) throw new StudioConnectionError();
+      ok = capture.code === 0;
     } else {
       ok = await nativeAgentFrame(config, out, timeoutMs);
       if (!ok) {
@@ -648,11 +655,15 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
     annotations: { readOnlyHint: true },
   }, async ({ printer }) => {
     const { config } = one(fleet, printer);
-    const image = await liveFrame(config).catch(() => null);
+    let hint = "";
+    const image = await liveFrame(config).catch(error => {
+      if (error instanceof StudioConnectionError) hint = " " + studioRecovery;
+      return null;
+    });
     const evidence = image?.type === "image" ? "live_frame" : "unavailable";
     const message = evidence === "live_frame"
       ? "Bed clearance is not confirmed. Inspect the whole plate. If any part is hidden, leave clearance unknown and check in person. A clear-looking frame is advisory, not authorization to print."
-      : "Bed clearance unknown: no live camera frame available. Previous recordings are not used. Ask for physical confirmation.";
+      : "Bed clearance unknown: no live camera frame available. Previous recordings are not used. Ask for physical confirmation." + hint;
     return {
       structuredContent: { bed_clearance: "unknown", evidence },
       content: image?.type === "image" ? [...text(message).content, image] : text(message).content,
@@ -667,7 +678,11 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       const conn = one(fleet, printer);
       const out = path.join(os.tmpdir(), `bambu_cam_${Date.now()}.jpg`);
       const name = conn.config.name || conn.config.id;
-      const live = await liveFrame(conn.config, 20000).catch(() => null);
+      let hint = "";
+      const live = await liveFrame(conn.config, 20000).catch(error => {
+        if (error instanceof StudioConnectionError) hint = " " + studioRecovery;
+        return null;
+      });
       if (live?.type === "image") {
         return { content: [{ type: "text", text: `Live frame from ${name}.` }, live] as Content[] };
       }
@@ -680,12 +695,12 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       let info: any = {};
       try { info = JSON.parse(r.out.trim().split("\n").pop() || "{}"); } catch {}
       if (!info.ok || !fs.existsSync(out)) {
-        return text(`No camera image: ${info.error || r.err.slice(-300)}`);
+        return text(`No camera image: ${info.error || r.err.slice(-300)}${hint}`);
       }
       const age = info.recording_age_s;
       const when = info.live ? "current recording (a few seconds behind live)"
         : `last recording, ${age > 3600 ? Math.round(age / 3600) + " h" : Math.round(age / 60) + " min"} old: the printer only records while printing`;
-      return { content: [{ type: "text", text: `Frame from ${name}, ${when}.` }, imageFile(out)] as Content[] };
+      return { content: [{ type: "text", text: `Frame from ${name}, ${when}.${hint}` }, imageFile(out)] as Content[] };
     },
   );
 
