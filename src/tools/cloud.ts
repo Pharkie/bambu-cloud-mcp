@@ -9,6 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { FleetManager, PrinterConnection } from "../fleet-manager.js";
 import { inspectionProfile } from "../bed-inspection-models.js";
+import { pythonBin } from "../python.js";
 import { CloudAgentStartupError, getCloudAgent } from "../cloud-agent.js";
 import { describePrintResult } from "../print-result.js";
 import { assessFilament, slotLabel, type SliceInfo } from "../print-preflight.js";
@@ -85,7 +86,7 @@ function makerworldToken(): string | undefined {
 }
 
 async function inspectSlice(file: string, plate: number): Promise<SliceInfo> {
-  const checked = await run("python3", [path.join(ROOT, "scripts", "check_print.py"), file, String(plate)], 15000);
+  const checked = await run(pythonBin(), [path.join(ROOT, "scripts", "check_print.py"), file, String(plate)], 15000);
   if (checked.code !== 0) throw new Error(checked.err.trim() || "Could not validate the sliced file.");
   return JSON.parse(checked.out);
 }
@@ -203,7 +204,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bambu-preflight-"));
     try {
       const png = path.join(dir, "plate.png");
-      const rendered = await run("python3", [path.join(ROOT, "scripts", "render_plate.py"), abs, png, "--plate", String(plate)], 120000);
+      const rendered = await run(pythonBin(), [path.join(ROOT, "scripts", "render_plate.py"), abs, png, "--plate", String(plate)], 120000);
       if (rendered.code !== 0 || !fs.existsSync(png)) return text(`${summary}\nPreview image unavailable. Verify the plate visually in Bambu Studio.`);
       return { content: [...text(summary).content, imageFile(png)] };
     } finally {
@@ -359,7 +360,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       }
       const file = path.join(dir, out3mf);
       const png = path.join(dir, `${base}_preview.png`);
-      const pr = await run("python3", [path.join(ROOT, "scripts", "render_plate.py"), file, png], 120000);
+      const pr = await run(pythonBin(), [path.join(ROOT, "scripts", "render_plate.py"), file, png], 120000);
       const content: Content[] = [{ type: "text", text: `Sliced: ${file}\n${summary}` }];
       if (pr.code === 0 && fs.existsSync(png)) content.push(imageFile(png));
       return { content };
@@ -376,7 +377,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
     },
     async ({ file, plate, view }) => {
       const png = path.join(os.tmpdir(), `bambu_preview_${Date.now()}.png`);
-      const r = await run("python3", [path.join(ROOT, "scripts", "render_plate.py"), file, png,
+      const r = await run(pythonBin(), [path.join(ROOT, "scripts", "render_plate.py"), file, png,
         "--plate", String(plate || 1), "--view", view || "iso"], 120000);
       if (r.code !== 0) return text(`Preview failed: ${r.out || r.err}`);
       return { content: [{ type: "text", text: r.out.trim() }, imageFile(png)] as Content[] };
@@ -646,7 +647,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       }
       // SD-card recordings are useful for monitoring, never for a pre-print clearance check.
       const r = await new Promise<{ code: number; out: string; err: string }>((resolve) => {
-        execFile("python3", [path.join(ROOT, "scripts", "camera_frame.py"), conn.config.host, out],
+        execFile(pythonBin(), [path.join(ROOT, "scripts", "camera_frame.py"), conn.config.host, out],
           { timeout: 90000, env: { ...process.env, BAMBU_ACCESS_CODE: conn.config.accessCode } },
           (e, so, se) => resolve({ code: e ? 1 : 0, out: so || "", err: se || "" }));
       });
@@ -679,7 +680,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
         const z = await run("unzip", ["-l", file], 10000);
         if (z.out.includes("Metadata/plate_1.gcode")) args.push("--sliced");
       }
-      const r = await run("python3", args, 300000);
+      const r = await run(pythonBin(), args, 300000);
       if (r.code !== 0) return text(`Analysis failed: ${(r.out || r.err).slice(-500)}`);
       const rep = JSON.parse(r.out.trim().split("\n").pop() || "{}");
       delete rep.image;
