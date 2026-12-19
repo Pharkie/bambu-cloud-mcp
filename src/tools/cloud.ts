@@ -135,7 +135,8 @@ async function nativeAgentFrame(config: PrinterConnection["config"], out: string
 type MotionAgent = { call(cmd: string, args: Record<string, unknown>, timeoutMs?: number): Promise<any> };
 
 let bedMoveRetryMs = 5000;
-export function setBedMoveRetryMs(ms: number): void { bedMoveRetryMs = ms; }
+let bedMoveBudgetMs = 150000;
+export function setBedMoveRetryMs(ms: number, budgetMs = 150000): void { bedMoveRetryMs = ms; bedMoveBudgetMs = budgetMs; }
 
 async function lowerBed(agent: MotionAgent, serial: string, mm: number, uid: string): Promise<boolean> {
   if (!Number.isFinite(mm) || mm <= 0 || mm > 60) return false;
@@ -147,19 +148,25 @@ async function bedToHeight(agent: MotionAgent, serial: string, z: number, uid: s
   if (!Number.isFinite(z) || z < 40 || z > 240) return false;
   // An absolute move is idempotent, so an unacknowledged one can be resent safely (the plugin's channel and
   // the 6 s reply window are flaky right after the agent starts).
-  for (let attempt = 0; attempt < 4; attempt++) {
-    if (await bedMove(agent, serial, `G90 \nG1 Z${z.toFixed(1)} F900`, uid)) return true;
+  // Bounded so the tool answers well inside an MCP client's timeout (Hermes: 300 s).
+  const deadline = Date.now() + bedMoveBudgetMs;
+  while (Date.now() < deadline) {
+    if (await bedMove(agent, serial, `G90 \nG1 Z${z.toFixed(1)} F900`, uid, deadline)) return true;
     await new Promise((res) => setTimeout(res, bedMoveRetryMs));
   }
   return false;
 }
 
-async function bedMove(agent: MotionAgent, serial: string, move: string, uid: string): Promise<boolean> {
+async function bedMove(agent: MotionAgent, serial: string, move: string, uid: string, deadline = Date.now() + bedMoveBudgetMs): Promise<boolean> {
   const gcode = `M211 S \nM211 X1 Y1 Z1\nM1002 push_ref_mode\n${move}\nM1002 pop_ref_mode\nM211 R\n`;
   const json = JSON.stringify({ print: { command: "gcode_line", param: gcode, sequence_id: String(20000 + Math.floor(Math.random() * 9000)), user_id: uid } });
   let r: any = null;
   for (let attempt = 0; attempt < 6; attempt++) {
-    r = await agent.call("send", { dev: serial, json }, 40000).catch(() => null);
+    // The first command after the agent starts also primes the plugin (subscribe, device cert, full status),
+    // which can take ~60 s: give it room instead of timing out and queueing more sends behind it.
+    const left = deadline - Date.now();
+    if (left < 5000) break;
+    r = await agent.call("send", { dev: serial, json }, Math.min(100000, left)).catch(() => null);
     // -2 = the plugin had no printer channel and published nothing, so a retry can't double the move.
     // Right after a print ends the channel can stay down for a minute: re-prime and wait before retrying.
     if (r?.send_rc !== -2) break;
