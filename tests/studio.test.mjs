@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { caBundleEnv, resolveStudio, slicerCommand, studioResources } from '../dist/studio.js';
+import { caBundleEnv, resolveStudio as platformStudio, slicerCommand, studioResources } from '../dist/studio.js';
+
+const resolveStudio = (env, home, which, exists) => platformStudio(env, home, which, exists, 'linux');
 
 const home = '/home/u';
 const FLAT_CFG = '/home/u/.var/app/com.bambulab.BambuStudio/config/BambuStudio';
@@ -49,7 +51,7 @@ test('BAMBU_STUDIO_BIN forces native; BAMBU_STUDIO_CONFIG overrides the config d
 test('slicerCommand wraps flatpak and runs native directly', () => {
   assert.deepEqual(slicerCommand({ kind: 'flatpak', bin: 'flatpak', configDir: '' }, ['--slice', '0'], home),
     ['flatpak', ['run', '--command=bambu-studio', '--filesystem=/home/u', 'com.bambulab.BambuStudio', '--slice', '0']]);
-  assert.deepEqual(slicerCommand({ kind: 'native', bin: '/x/bs', configDir: '' }, ['--slice', '0'], home), ['/x/bs', ['--slice', '0']]);
+  assert.deepEqual(slicerCommand({ kind: 'native', bin: '/x/bs', configDir: '' }, ['--slice', '0'], home, {}), ['/x/bs', ['--slice', '0']]);
 });
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'studio-test-'));
@@ -121,7 +123,7 @@ test('resources: non-AppImage searches next to the binary', async () => {
   const bin = path.join(root, 'bin', 'bambu-studio');
   fs.writeFileSync(bin, '#!/bin/sh\n');
   cert(path.join(root, 'share', 'BambuStudio'));
-  assert.equal(await studioResources({ kind: 'native', bin, configDir: '' }, {}, tmp()), path.join(root, 'bin', '..', 'share', 'BambuStudio'));
+  assert.equal(await studioResources({ kind: 'native', bin, configDir: '' }, {}, tmp()), fs.realpathSync(path.join(root, 'share', 'BambuStudio')));
 });
 
 test('resources: tells the user what to set when nothing is found', async () => {
@@ -146,4 +148,35 @@ test('whichOnPath returns an absolute path for a relative PATH entry', async () 
   fs.writeFileSync(path.join(dir, 'tool'), '#!/bin/sh\n', { mode: 0o755 });
   const rel = path.relative(process.cwd(), dir);
   assert.equal(whichOnPath('tool', { PATH: rel }), path.join(dir, 'tool'));
+});
+
+test('macOS detects the app bundle, prefers /Applications, and does not default to Flatpak', () => {
+  const system = '/Applications/BambuStudio.app/Contents/MacOS/BambuStudio';
+  const local = '/home/u/Applications/BambuStudio.app/Contents/MacOS/BambuStudio';
+  const cfg = '/home/u/Library/Application Support/BambuStudio';
+  const which = whichOf({flatpak: '/usr/bin/flatpak'});
+  assert.deepEqual(platformStudio({}, home, which, () => true, 'darwin'), {kind:'native', bin:system, configDir:cfg});
+  assert.equal(platformStudio({}, home, which, f => f === local, 'darwin').bin, local);
+  assert.equal(platformStudio({}, home, which, () => false, 'darwin').bin, system);
+  const onPath = whichOf({ 'bambu-studio': '/bin/bambu-studio' });
+  assert.equal(platformStudio({}, home, onPath, () => false, 'darwin').bin, '/bin/bambu-studio');
+  assert.deepEqual(platformStudio({BAMBU_STUDIO_BIN:'/custom/Studio', BAMBU_STUDIO_CONFIG:'/cfg'}, home, which, () => true, 'darwin'), {kind:'native', bin:'/custom/Studio', configDir:'/cfg'});
+});
+
+test('macOS resources resolve beside the bundle executable', async (t) => {
+  const root = tmp();
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const contents = path.join(root, 'BambuStudio.app', 'Contents');
+  const macos = path.join(contents, 'MacOS');
+  fs.mkdirSync(macos, {recursive:true});
+  const bin = path.join(macos, 'BambuStudio');
+  fs.writeFileSync(bin, 'fake-binary');
+  const res = cert(path.join(contents, 'Resources'));
+  assert.equal(await studioResources({kind:'native', bin, configDir:''}, {}, home), fs.realpathSync(res));
+});
+
+test('native slicing passes a separate data directory as a single argument', () => {
+  const native = {kind:'native', bin:'/Applications/BambuStudio.app/Contents/MacOS/BambuStudio',configDir:''};
+  assert.deepEqual(slicerCommand(native, ['--slice','0'], home, {BAMBU_STUDIO_DATA_DIR:'/isolated data'}),
+    [native.bin, ['--datadir','/isolated data','--slice','0']]);
 });

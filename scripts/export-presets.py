@@ -14,10 +14,10 @@ usage:
 import argparse, glob, json, os, re, sys
 
 _FLATPAK = os.path.expanduser("~/.var/app/com.bambulab.BambuStudio/config/BambuStudio")
-# BAMBU_STUDIO_CONFIG; else a standalone install's if BAMBU_STUDIO_BIN forces one (as the server does);
-# else the Flatpak config if it exists; else a standalone install's
+# Match resolveStudio for macOS, explicit overrides and Linux installations.
 STUDIO = os.environ.get("BAMBU_STUDIO_CONFIG") or (
-    _FLATPAK if os.path.isdir(_FLATPAK) and not os.environ.get("BAMBU_STUDIO_BIN")
+    os.path.expanduser("~/Library/Application Support/BambuStudio") if sys.platform == "darwin"
+    else _FLATPAK if os.path.isdir(_FLATPAK) and not os.environ.get("BAMBU_STUDIO_BIN")
     else os.path.expanduser("~/.config/BambuStudio"))
 
 

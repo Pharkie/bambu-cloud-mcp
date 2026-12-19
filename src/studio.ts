@@ -23,6 +23,7 @@ export function resolveStudio(
   home = os.homedir(),
   which: (name: string) => string | undefined = (n) => whichOnPath(n, env),
   exists: (p: string) => boolean = fs.existsSync,
+  platform: NodeJS.Platform = process.platform,
 ): Studio {
   let kind: Studio["kind"] = "flatpak";
   let bin = "flatpak";
@@ -30,19 +31,25 @@ export function resolveStudio(
     const v = env.BAMBU_STUDIO_BIN;
     kind = "native";
     bin = v.includes("/") ? path.resolve(v) : which(v) ?? v;
+  } else if (platform === "darwin") {
+    kind = "native";
+    const binIn = (root: string) => path.join(root, "BambuStudio.app", "Contents", "MacOS", "BambuStudio");
+    const bundled = [binIn("/Applications"), binIn(path.join(home, "Applications"))];
+    bin = bundled.find(exists) ?? which("bambu-studio") ?? bundled[0];
   } else if (!which("flatpak") || !exists(path.join(home, ".var/app/com.bambulab.BambuStudio"))) {
     const native = which("bambu-studio");
     if (native) { kind = "native"; bin = native; }
   }
-  const configDir = env.BAMBU_STUDIO_CONFIG ||
-    (kind === "flatpak" ? path.join(home, ".var/app/com.bambulab.BambuStudio/config/BambuStudio") : path.join(home, ".config/BambuStudio"));
+  const configPath = kind === "flatpak" ? ".var/app/com.bambulab.BambuStudio/config/BambuStudio"
+    : platform === "darwin" ? "Library/Application Support/BambuStudio" : ".config/BambuStudio";
+  const configDir = env.BAMBU_STUDIO_CONFIG || path.join(home, configPath);
   return { kind, bin, configDir };
 }
 
-export function slicerCommand(studio: Studio, args: string[], home = os.homedir()): [string, string[]] {
+export function slicerCommand(studio: Studio, args: string[], home = os.homedir(), env: NodeJS.ProcessEnv = process.env): [string, string[]] {
   return studio.kind === "flatpak"
     ? ["flatpak", ["run", "--command=bambu-studio", `--filesystem=${home}`, "com.bambulab.BambuStudio", ...args]]
-    : [studio.bin, args];
+    : [studio.bin, env.BAMBU_STUDIO_DATA_DIR ? ["--datadir", env.BAMBU_STUDIO_DATA_DIR, ...args] : args];
 }
 
 // Bambu's networking plugin bundles an OpenSSL that can't find the distro's CA store, so cloud HTTPS fails
@@ -89,6 +96,9 @@ export async function studioResources(
   const notFound = new Error(`Bambu Studio binary not found: ${studio.bin}. ${hint}`);
   try { st = fs.statSync(studio.bin); } catch { throw notFound; }
   if (!st.isFile()) throw notFound;
+  const dir = path.dirname(fs.realpathSync(studio.bin));
+  const macResources = path.resolve(dir, "..", "Resources");
+  if (path.basename(dir) === "MacOS" && fs.existsSync(path.join(macResources, CERT))) return macResources;
   let appImage: boolean;
   try { appImage = isAppImage(studio.bin); } catch (e) { throw new Error(`Cannot read Bambu Studio binary ${studio.bin}: ${(e as Error).message}. ${hint}`); }
   if (appImage) {
@@ -109,7 +119,6 @@ export async function studioResources(
     }
     return res;
   }
-  const dir = path.dirname(fs.realpathSync(studio.bin));
   const found = [path.join(dir, "..", "resources"), path.join(dir, "..", "share", "BambuStudio"), "/usr/share/BambuStudio"]
     .find((c) => fs.existsSync(path.join(c, CERT)));
   if (!found) throw new Error(`Could not find Bambu Studio's resources next to ${studio.bin}. ${hint}`);
