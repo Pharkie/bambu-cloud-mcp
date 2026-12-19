@@ -563,7 +563,9 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       const r = await agent.call("tasks", { dev: conn.config.serialNumber, limit: limit ?? 5 });
       if (!r.ok) return text(`Could not read history: ${r.error || r.rc}`);
       const body = JSON.parse(r.body || "{}");
-      const status: Record<number, string> = { 1: "printing", 2: "finished", 3: "failed", 4: "cancelled" };
+      // Observed on an X1 (cloud mode): 4 while a job runs (it becomes 2 when it finishes), 3 for jobs stopped
+      // from the printer, the app or this server. 1 has not been seen.
+      const status: Record<number, string> = { 1: "status 1", 2: "finished", 3: "failed or stopped", 4: "in progress" };
       const content: Content[] = [];
       const lines = (body.hits || []).map((h: any, i: number) =>
         `${i + 1}. ${h.title}: ${status[h.status] || "status " + h.status}, ${h.startTime || ""}, ` +
