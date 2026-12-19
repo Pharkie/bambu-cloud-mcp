@@ -12,6 +12,7 @@ export interface AppConfig {
 }
 
 export interface PrinterStatus {
+  fun2?: string;
   _ams_age_seconds?: number | null;
   gcode_state?: string;
   print_type?: string;

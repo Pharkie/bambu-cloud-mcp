@@ -9,3 +9,4 @@ __pycache__/
 
 # local planning-tool output
 .hermes/
+scripts/mac-plugin-version

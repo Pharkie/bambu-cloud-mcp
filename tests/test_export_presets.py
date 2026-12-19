@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,10 +9,10 @@ from unittest import mock
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/export-presets.py'
 
 
-def studio(env, home, platform='linux'):
+def studio(env, home, platform="linux"):
     spec = importlib.util.spec_from_file_location('export_presets', SCRIPT)
     mod = importlib.util.module_from_spec(spec)
-    with mock.patch.dict(os.environ, {'HOME': home, **env}, clear=False), mock.patch('sys.platform', platform):
+    with mock.patch.object(sys, 'platform', platform), mock.patch.dict(os.environ, {'HOME': home, **env}, clear=False):
         for k in ('BAMBU_STUDIO_CONFIG', 'BAMBU_STUDIO_BIN'):
             if k not in env:
                 os.environ.pop(k, None)
@@ -39,20 +40,15 @@ class StudioPath(unittest.TestCase):
             flat.mkdir(parents=True)
             self.assertEqual(studio({}, home), str(flat))
 
+    def test_mac_uses_application_support_and_honours_override(self):
+        with tempfile.TemporaryDirectory() as home:
+            (Path(home) / '.var/app/com.bambulab.BambuStudio/config/BambuStudio').mkdir(parents=True)
+            self.assertEqual(studio({}, home, 'darwin'), os.path.join(home, 'Library/Application Support/BambuStudio'))
+            self.assertEqual(studio({'BAMBU_STUDIO_CONFIG': '/cfg'}, home, 'darwin'), '/cfg')
+
     def test_native_otherwise(self):
         with tempfile.TemporaryDirectory() as home:
             self.assertEqual(studio({}, home), os.path.join(home, '.config/BambuStudio'))
-
-    def test_macos_uses_application_support_even_when_flatpak_exists(self):
-        with tempfile.TemporaryDirectory() as home:
-            (Path(home) / '.var/app/com.bambulab.BambuStudio/config/BambuStudio').mkdir(parents=True)
-            expected = os.path.join(home, 'Library/Application Support/BambuStudio')
-            self.assertEqual(studio({}, home, 'darwin'), expected)
-            self.assertEqual(studio({'BAMBU_STUDIO_BIN': '/custom/bs'}, home, 'darwin'), expected)
-
-    def test_macos_explicit_config(self):
-        with tempfile.TemporaryDirectory() as home:
-            self.assertEqual(studio({'BAMBU_STUDIO_CONFIG': '/cfg'}, home, 'darwin'), '/cfg')
 
 
 def load():

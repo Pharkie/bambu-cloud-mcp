@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { FleetManager } from "../fleet-manager.js";
 import type { PrinterStatus } from "../types.js";
+import { effectiveModel } from "../bed-inspection-models.js";
 import { describeAlerts } from "../hms.js";
 import { slotLabel } from "../print-preflight.js";
 
@@ -60,13 +61,34 @@ function describeTray(tray: Tray): string {
   return parts.join(", ");
 }
 
+// Read individual hex digits so long firmware flag strings never lose precision.
+function hexDigit(value: unknown, offset: number): number | undefined {
+  if (typeof value !== "string") return;
+  const digits = value.trim().replace(/^0x/i, "");
+  if (digits.length <= offset || !/^[0-9a-f]+$/i.test(digits)) return;
+  return parseInt(digits[digits.length - 1 - offset], 16);
+}
+
+/** Studio DevFilaSystem reads the direct extruder from AMS info bits 8–11. */
+function x2dNozzle(status: PrinterStatus, id: string): string | undefined {
+  const units = status.ams?.ams?.filter(unit => unit.id === id);
+  if (units?.length !== 1 || !/^[0-3]$/.test(id)) return;
+  const extruder = hexDigit(units[0].info, 2);
+  if (extruder !== 0 && extruder !== 1) return; // Includes switch routes (0xe).
+  const mounted = status.device?.nozzle?.info?.filter(n => n.id === extruder);
+  if (mounted?.length !== 1) return;
+  const diameter = mounted[0].diameter;
+  if (typeof diameter !== "number" || !Number.isFinite(diameter) || diameter <= 0) return;
+  return `${EXTRUDER_NAMES[extruder]} nozzle ${diameter} mm`;
+}
+
 /**
  * AMS section of the status report, one heading per unit so trays on printers
  * with several AMS units can be told apart. Trays use the slot names Bambu
  * Studio and the printer screen use (A1-D4), plus the global slot index that
  * the print tools take. AMS HT units (ids 128 and up) are named HT1, HT2, ...
  */
-export function formatAmsLines(status: PrinterStatus): string[] {
+export function formatAmsLines(status: PrinterStatus, x2d = false): string[] {
   const units = status.ams?.ams ?? [];
   if (!units.length) return [];
   const loaded = Number(status.ams?.tray_now);
@@ -79,6 +101,8 @@ export function formatAmsLines(status: PrinterStatus): string[] {
       unit.temp ? `${unit.temp} °C` : "",
       unit.humidity_raw ? `humidity ${unit.humidity_raw}%` : "",
     ].filter(Boolean);
+    const nozzle = x2d && x2dNozzle(status, unit.id);
+    if (nozzle) env.push(nozzle);
     lines.push(`\n**${heading}**${env.length ? ` (${env.join(", ")})` : ""}`);
     for (const tray of unit.tray ?? []) {
       const slot = ht ? id : id * 4 + Number(tray.id);
@@ -108,6 +132,7 @@ function formatStatusMarkdown(
   name: string,
   status: PrinterStatus,
   alerts: string[] = [],
+  model?: string,
 ): string {
   if (!status || Object.keys(status).length === 0) {
     return `## ${name}\nNo status data available. Printer may be offline or not yet reporting.`;
@@ -186,7 +211,13 @@ function formatStatusMarkdown(
     lines.push(`**Lights:** ${lights}`);
   }
 
-  lines.push(...formatAmsLines(status));
+  const x2d = model?.toUpperCase() === "X2D";
+  if (x2d) {
+    // Studio MachineObject uses fun2 bit 0 for eMMC print support, not free space.
+    const flags = hexDigit(status.fun2, 0);
+    if (flags !== undefined) lines.push(`**eMMC printing:** ${flags & 1 ? "supported" : "unsupported"}`);
+  }
+  lines.push(...formatAmsLines(status, x2d));
 
   lines.push(...formatExternalSpoolLines(status));
 
@@ -433,6 +464,7 @@ export function registerStatusTools(
             conn.config.name || conn.config.id,
             status,
             alerts,
+            effectiveModel(conn.config),
           );
         }),
       );

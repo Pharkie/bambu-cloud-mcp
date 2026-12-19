@@ -42,13 +42,13 @@ test('native Studio slices an X1 Carbon PLA part and renders the toolpaths via M
     const env = { PATH: previous.PATH || '/usr/bin:/bin' };
     if (previous.BAMBU_STUDIO_BIN) env.BAMBU_STUDIO_BIN = previous.BAMBU_STUDIO_BIN;
     if (previous.BAMBU_STUDIO_RESOURCES) env.BAMBU_STUDIO_RESOURCES = previous.BAMBU_STUDIO_RESOURCES;
-    const installation = resolveStudio(env, home);
+    const installation = resolveStudio(env, os.homedir());
     assert.equal(installation.kind, 'native');
     const studio = installation.bin;
     assert.ok(path.isAbsolute(studio), 'BAMBU_STUDIO_BIN must be an absolute native executable path');
     await fs.access(studio);
     const resources = await studioResources(installation, env, home);
-    const config = installation.configDir;
+    const config = resolveStudio(env, home).configDir;
     const system = path.join(config, 'system', 'BBL');
     const presets = path.join(home, 'presets');
     const work = path.join(home, 'work');
@@ -64,7 +64,7 @@ test('native Studio slices an X1 Carbon PLA part and renders the toolpaths via M
       HOME: home, CFFIXED_USER_HOME: home, TMPDIR: tmp,
       XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: path.join(home, '.cache'),
       XDG_DATA_HOME: path.join(home, '.local', 'share'),
-      ...env,
+      ...env, BAMBU_STUDIO_BIN: studio, BAMBU_STUDIO_DATA_DIR: config,
       BAMBU_PRESET_DIR: presets, BAMBU_WORK_DIR: work,
       ...(previous.BAMBU_PYTHON ? { BAMBU_PYTHON: previous.BAMBU_PYTHON } : {}),
     };

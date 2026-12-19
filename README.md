@@ -21,8 +21,6 @@ On **Linux**, install Bambu Studio from Flathub and sign in ([tested versions](#
 
 A standalone Bambu Studio (AppImage or native install) also works: it is used when `bambu-studio` is on your `PATH` and either `flatpak` is absent or Bambu Studio is not installed as a Flatpak. Override detection with `BAMBU_STUDIO_BIN` (binary), `BAMBU_STUDIO_CONFIG` (config folder, default `~/.config/BambuStudio`) and `BAMBU_STUDIO_RESOURCES` (resources folder with `cert/slicer_base64.cer`; extracted automatically from an AppImage). `setup:signing` (pause, resume and stop in cloud mode) still needs the Flatpak.
 
-On **macOS**, the slicer can locate `/Applications/BambuStudio.app/Contents/MacOS/BambuStudio` and the bundle’s `Contents/Resources` folder. The server and `scripts/export-presets.py` use `~/Library/Application Support/BambuStudio` for configuration. The same overrides apply. For a renamed or relocated app, point `BAMBU_STUDIO_BIN` at the executable inside the bundle. Run `python3 scripts/export-presets.py --list` to check preset discovery without contacting a printer. [Mac print support](docs/compatibility.md) is still experimental.
-
 ```bash
 git clone https://github.com/abdel-darwish-27/bambu-cloud-mcp.git
 cd bambu-cloud-mcp
@@ -43,9 +41,9 @@ Use `add_printer` with the IP, LAN access code and serial from the printer scree
 
 ### Checking a Mac installation
 
-After building, run `BAMBU_STUDIO_SLICE_SMOKE=1 node --test tests/studio-slice.test.mjs` with Python 3 and Pillow available. This opt-in test runs the actual Studio CLI via `slice_for_print`. It exports bundled X1 Carbon presets into a temporary home, slices a generated box, verifies the 3MF and toolpath preview, then removes the test files. No printer configuration is needed. To enforce offline operation, block network access for the test process and its children.
+Close Studio first. After building, run `BAMBU_STUDIO_SLICE_SMOKE=1 node --test tests/studio-slice.test.mjs` with Python 3 and Pillow available. This opt-in test runs the actual Studio CLI via `slice_for_print`. It exports bundled X1 Carbon presets into a temporary home, slices a generated box, verifies the 3MF and toolpath preview, then removes the test files. No printer configuration is needed. To enforce offline operation, block network access for the test process and its children.
 
-Run `./agent/bambu_agent --check-plugin` to load the installed Mac networking library and report its version. The check exits before creating the agent, signing in or starting printer discovery. For a custom configuration folder, pass `BAMBU_CFG` to this standalone helper.
+Run `./agent/bambu_agent --check-plugin` to load the installed Mac networking library and report its version. The check exits before creating the agent, signing in or starting printer discovery. For a custom configuration folder, pass `BAMBU_CFG` to this standalone helper. See [Mac preflight](docs/mac-preflight.md) for the separate sandboxed version probe and 3MF checks.
 
 The Mac agent is experimental and disabled by default. Setting `BAMBU_MAC_AGENT=1` in the server environment opts in to the Studio networking plugin, which can contact Bambu's cloud and control printers. Leave it unset for discovery and slicing. The server still honours `BAMBU_TRANSPORT=lan`. A successful plugin check alone tells you nothing about live print submission or Handy notifications.
 
@@ -58,6 +56,16 @@ Search MakerWorld and view the model before downloading it.
 <img src="docs/makerworld-search.png" width="100%" alt="MakerWorld search results for 3DBenchy in the assistant">
 
 ### 02 · Check and slice
+
+**macOS slicing.** The slicer looks for `BambuStudio.app` in `/Applications` and then
+`~/Applications`, before trying `bambu-studio` on the PATH. Set `BAMBU_STUDIO_BIN` to
+the executable inside the bundle for a custom install. The preset exporter and
+server use `~/Library/Application Support/BambuStudio` unless you set
+`BAMBU_STUDIO_CONFIG`. Run `python3 scripts/export-presets.py --list` to check
+your presets. For a separate CLI data directory, set `BAMBU_STUDIO_DATA_DIR` to
+an absolute path. This passes `--datadir` to the native slicer and leaves preset
+discovery unchanged. Close Studio before slicing. Mac print start remains unverified.
+See the [offline Mac checks](docs/mac-preflight.md) for plugin and sliced file diagnostics.
 
 See overhangs and suggested orientations, then slice with your own Bambu Studio settings. Check the toolpath preview for layout and brim before sending.
 
@@ -104,6 +112,13 @@ The assistant knows what's loaded in every AMS and checks it against the slice b
 <img src="docs/ams.png" width="100%" alt="get_status lists AMS 1 trays A1 to A4 with material and colour; preflight_print maps filament 1 to tray A1 and warns that the colour differs from the slice">
 
 - **See every tray:** `get_status` names each unit (AMS A to D, AMS HT) and lists every tray with material, colour, remaining % on RFID-tagged spools, plus the unit's temperature, humidity and drying status, the external spool and which tray is feeding.
+- **X2D status:** In Markdown, `get_status` shows the side and diameter of the
+  nozzle fed by each directly connected AMS (A–D) when the report is unambiguous.
+  A missing label means the route or nozzle could not be confirmed. The eMMC line
+  shows firmware support for printing from internal storage, not free space.
+  These read-only details do not change print settings. See Studio’s
+  [AMS routing](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/src/slic3r/GUI/DeviceCore/DevFilaSystem.cpp#L1442-L1466)
+  and [storage flags](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/src/slic3r/GUI/DeviceManager.cpp#L4892-L4902).
 - **Checked before printing:** `preflight_print` reads which filaments the plate uses, suggests a tray for each one only when exactly one matches material and colour, and warns when what's loaded differs from the slice. Pass `ams_slot` to `slice_for_print` as well and the slice takes that tray's live colour, so the check compares like with like.
 - **One colour:** pass `ams_slot` (0 = A1, 1 = A2 ... 15 = D4).
 - **Several colours:** pass `ams_mapping` from the project filament number, as Bambu Studio shows it, to a tray, one entry for each filament the plate uses. For example, `{"2": 9, "5": 3}` takes filament 2 from C2 and filament 5 from A4. `preflight_print` refuses a mapping with a missing or unused filament, and `print_file` must repeat the mapping it showed. The job goes out with the same `ams_mapping` and `ams_mapping2` arrays Bambu Studio sends.

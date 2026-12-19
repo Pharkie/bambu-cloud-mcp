@@ -14,8 +14,7 @@ usage:
 import argparse, glob, json, os, re, sys
 
 _FLATPAK = os.path.expanduser("~/.var/app/com.bambulab.BambuStudio/config/BambuStudio")
-# Explicit config wins. On macOS Bambu Studio uses Application Support.
-# On Linux a forced native install skips Flatpak, as in the server.
+# Match resolveStudio for macOS, explicit overrides and Linux installations.
 STUDIO = os.environ.get("BAMBU_STUDIO_CONFIG") or (
     os.path.expanduser("~/Library/Application Support/BambuStudio") if sys.platform == "darwin"
     else _FLATPAK if os.path.isdir(_FLATPAK) and not os.environ.get("BAMBU_STUDIO_BIN")
