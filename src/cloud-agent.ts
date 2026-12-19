@@ -9,12 +9,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /**
  * Talks to `agent/bambu_agent`, a small C++ bridge that loads Bambu Lab's own networking plugin
- * (the one Bambu Studio uses) inside the Bambu Studio Flatpak. This gives cloud-mode printers the
+ * (the one Bambu Studio uses) from a native or Flatpak install. This gives cloud-mode printers the
  * same command path Bambu Studio has, without LAN-only or Developer Mode.
  */
 export class CloudAgentStartupError extends Error {
   constructor(cause: unknown) {
-    super("Bambu agent could not start. Check that Flatpak and Bambu Studio are installed and that Studio is signed in.", { cause });
+    super("Bambu agent could not start. Check the Bambu Studio installation, networking plugin and sign-in.", { cause });
   }
 }
 
@@ -66,9 +66,12 @@ export class CloudAgent {
 
   constructor(private bin = defaultAgentPath(), private resources: typeof studioResources = studioResources) {}
 
-  static available(): boolean {
+  static available(platform: NodeJS.Platform = process.platform): boolean {
+    // Installing a Mac build must not silently switch an existing LAN setup to cloud.
+    if (platform === "darwin" && process.env.BAMBU_MAC_AGENT !== "1") return false;
+    const plugin = platform === "darwin" ? "libbambu_networking.dylib" : "libbambu_networking.so";
     return fs.existsSync(defaultAgentPath()) &&
-      fs.existsSync(path.join(resolveStudio().configDir, "plugins", "libbambu_networking.so"));
+      fs.existsSync(path.join(resolveStudio().configDir, "plugins", plugin));
   }
 
   setAccessCode(code: string) {

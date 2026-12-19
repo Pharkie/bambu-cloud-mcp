@@ -520,7 +520,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
         arrays = mapping && mappingArrays(mapping, info.filament_count ?? 0);
       } catch (error) { return errorResult(error); }
       const agent = printAgent();
-      if (!agent) return text("Cloud agent unavailable: build agent/ and install Bambu Studio (Flatpak) signed in. See README.");
+      if (!agent) return text("Cloud agent unavailable. Check the agent build, Studio networking plugin and platform setup in the README.");
       const conn = one(fleet, printer);
       agent.setAccessCode(conn.config.accessCode);
       const job = name || path.basename(abs).replace(/(\.gcode)?\.3mf$/i, "");

@@ -31,11 +31,12 @@ test('stop() while resources are pending means nothing is spawned', async () => 
   assert.equal(spawns(), 0);
 });
 
-test('a superseded start does not spawn or clobber the newer one', async () => {
+test('a superseded start does not spawn or clobber the newer one', async t => {
   const { bin, spawns } = fakeAgent();
   const ds = [deferred(), deferred()];
   let n = 0;
   const agent = new CloudAgent(bin, () => ds[n++].promise);
+  t.after(() => agent.stop());
   const a = agent.call('x');
   a.catch(() => {});
   agent.stop();
@@ -44,10 +45,9 @@ test('a superseded start does not spawn or clobber the newer one', async () => {
   await settle();
   ds[0].resolve('/res'); // the old start finishes last
   await assert.rejects(a, /could not start/);
-  await settle();
+  // The request timer starts only after the fake agent reports ready.
+  assert.match((await b).error, /timed out/);
   assert.equal(spawns(), 1);
-  assert.equal((await b).ok, false); // reached the live agent (it never answers), not a startup error
-  agent.stop();
 });
 
 // the arg list main passed to flatpak, before overrides existed
@@ -67,4 +67,30 @@ test('flatpak args pass config/resources overrides; access code never in args', 
   const a = flatpakAgentArgs('/a/agent', { BAMBU_STUDIO_CONFIG: '/c', BAMBU_STUDIO_RESOURCES: '/r' }, { home: '/h', uuid: 'u1', accessCode: 'secret' });
   assert.deepEqual(a, MAIN_ARGS('/a/agent', '/h', 'u1', ['--env-fd=3', '--filesystem=/c', '--env=BAMBU_CFG=/c', '--filesystem=/r', '--env=BAMBU_RES=/r']));
   assert.ok(!a.join(' ').includes('secret'));
+});
+
+test('Mac agent discovery requires explicit opt-in and a native plugin, and respects LAN mode', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-agent-'));
+  const prior = process.env;
+  t.after(() => {
+    process.env = prior;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  process.env = { ...prior, BAMBU_AGENT_BIN: path.join(dir, 'agent'), BAMBU_STUDIO_CONFIG: dir };
+  delete process.env.BAMBU_MAC_AGENT;
+  fs.mkdirSync(path.join(dir, 'plugins'));
+  fs.writeFileSync(process.env.BAMBU_AGENT_BIN, '');
+  fs.writeFileSync(path.join(dir, 'plugins', 'libbambu_networking.so'), '');
+  assert.equal(CloudAgent.available('linux'), true);
+  assert.equal(CloudAgent.available('darwin'), false);
+  process.env.BAMBU_MAC_AGENT = '1';
+  assert.equal(CloudAgent.available('darwin'), false);
+  fs.writeFileSync(path.join(dir, 'plugins', 'libbambu_networking.dylib'), '');
+  assert.equal(CloudAgent.available('darwin'), true);
+  delete process.env.BAMBU_MAC_AGENT;
+  assert.equal(CloudAgent.available('darwin'), false);
+  process.env.BAMBU_MAC_AGENT = '1';
+  process.env.BAMBU_TRANSPORT = 'lan';
+  const { getCloudAgent } = await import('../dist/cloud-agent.js');
+  assert.equal(getCloudAgent(), undefined);
 });
