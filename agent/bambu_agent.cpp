@@ -3,7 +3,7 @@
 #include <iterator>
 #include <memory>
 // bambu_agent: long-running bridge to Bambu Lab's own networking plugins, used by the Bambu MCP.
-// Loads libbambu_networking.so (cloud login, MQTT, print jobs, task history) the way Bambu Studio does
+// Loads libbambu_networking (cloud login, MQTT, print jobs, task history) the way Bambu Studio does
 // (BambuStudio v02.08.02.61: GUI_App::on_init_network, DeviceManager::publish_json, PrintJob::process).
 // The printer stays in normal cloud mode.
 //
@@ -38,6 +38,14 @@
 
 using namespace BBL;
 using namespace std::chrono;
+
+#ifdef __APPLE__
+static constexpr auto networking_lib = "/plugins/libbambu_networking.dylib";
+static constexpr auto source_lib = "/plugins/libBambuSource.dylib";
+#else
+static constexpr auto networking_lib = "/plugins/libbambu_networking.so";
+static constexpr auto source_lib = "/plugins/libBambuSource.so";
+#endif
 
 static void *net;
 template <class T> T sym(void *l, const char *n) {
@@ -235,7 +243,7 @@ static std::pair<bool, std::string> camera_frame(const std::string &cfg, const s
            "&cli_id=" + conf_value(cfg, "slicer_uuid") + "&cli_ver=" + conf_value(cfg, "version");
     std::string tunnel = tunnel_label(url);
 
-    static void *src = dlopen((cfg + "/plugins/libBambuSource.so").c_str(), RTLD_LAZY | RTLD_LOCAL);
+    static void *src = dlopen((cfg + source_lib).c_str(), RTLD_LAZY | RTLD_LOCAL);
     if (!src) return {false, "\"error\":\"dlopen libBambuSource: " + esc(dlerror()) + "\""};
     auto Init = sym_opt<int (*)()>(src, "Bambu_Init");
     auto Create = sym_opt<int (*)(void **, char const *)>(src, "Bambu_Create");
@@ -320,13 +328,35 @@ static std::pair<bool, std::string> camera_frame(const std::string &cfg, const s
                   ",\"width\":" + std::to_string(w) + ",\"height\":" + std::to_string(hgt) + ",\"tunnel\":\"" + esc(tunnel) + "\""};
 }
 
-int main() {
+int main(int argc, char **argv) {
+    const bool check_plugin = argc == 2 && std::string(argv[1]) == "--check-plugin";
+    if (argc != 1 && !check_plugin) {
+        fprintf(stderr, "Usage: bambu_agent [--check-plugin]\n");
+        return 2;
+    }
     const char *home = getenv("HOME");
+    if (!home && !getenv("BAMBU_CFG")) return 2;
+#ifdef __APPLE__
+    const char *opt_in = getenv("BAMBU_MAC_AGENT");
+    if (!check_plugin && (!opt_in || std::strcmp(opt_in, "1") != 0)) {
+        fprintf(stderr, "Mac agent disabled. See README for experimental Mac support.\n");
+        return 2;
+    }
+    std::string cfg = getenv("BAMBU_CFG") ? getenv("BAMBU_CFG") : std::string(home) + "/Library/Application Support/BambuStudio";
+    std::string res = getenv("BAMBU_RES") ? getenv("BAMBU_RES") : "/Applications/BambuStudio.app/Contents/Resources";
+#else
     std::string cfg = getenv("BAMBU_CFG") ? getenv("BAMBU_CFG") : std::string(home) + "/.var/app/com.bambulab.BambuStudio/config/BambuStudio";
     std::string res = getenv("BAMBU_RES") ? getenv("BAMBU_RES") : "/app/share/BambuStudio";
-    net = dlopen((cfg + "/plugins/libbambu_networking.so").c_str(), RTLD_LAZY | RTLD_GLOBAL);
+#endif
+    net = dlopen((cfg + networking_lib).c_str(), RTLD_LAZY | RTLD_GLOBAL);
     if (!net) { printf("{\"ok\":false,\"error\":\"dlopen networking: %s\"}\n", esc(dlerror()).c_str()); return 2; }
     std::string version = NET(std::string (*)(), "get_version")();
+
+    // Offline installation check. Return before creating an agent or starting discovery.
+    if (check_plugin) {
+        printf("{\"ok\":true,\"plugin\":\"%s\"}\n", esc(version).c_str());
+        return 0;
+    }
 
     agent = NET(void *(*)(std::string), "create_agent")(cfg + "/log");
     NET(int (*)(void *, std::string), "set_config_dir")(agent, cfg);

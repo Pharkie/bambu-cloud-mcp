@@ -41,6 +41,14 @@ Use `add_printer` with the IP, LAN access code and serial from the printer scree
 - **Download from MakerWorld:** run `npm run login` to sign in. Your token is stored locally.
 - **Pause, resume and stop in cloud mode:** see [command signing](signing/README.md) for the separate Linux setup and limitations. Handy and the printer screen still work independently.
 
+### Checking a Mac installation
+
+After building, run `BAMBU_STUDIO_SLICE_SMOKE=1 node --test tests/studio-slice.test.mjs` with Python 3 and Pillow available. This opt-in test runs the actual Studio CLI via `slice_for_print`. It exports bundled X1 Carbon presets into a temporary home, slices a generated box, verifies the 3MF and toolpath preview, then removes the test files. No printer configuration is needed. To enforce offline operation, block network access for the test process and its children.
+
+Run `./agent/bambu_agent --check-plugin` to load the installed Mac networking library and report its version. The check exits before creating the agent, signing in or starting printer discovery. For a custom configuration folder, pass `BAMBU_CFG` to this standalone helper.
+
+The Mac agent is experimental and disabled by default. Setting `BAMBU_MAC_AGENT=1` in the server environment opts in to the Studio networking plugin, which can contact Bambu's cloud and control printers. Leave it unset for discovery and slicing. The server still honours `BAMBU_TRANSPORT=lan`. A successful plugin check alone tells you nothing about live print submission or Handy notifications.
+
 ## From model to print
 
 ### 01 · Find a design
