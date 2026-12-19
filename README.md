@@ -186,6 +186,7 @@ Remove the two settings to restore normal camera selection. The adapters only su
 | --- | --- | --- |
 | 2.08.02 (Linux, Flathub) | Verified | Verified |
 | 2.09.02 (Linux, Flathub) | Status, slicing, previews and SD camera stills work (community, H2C); `print_file` and the live camera untested | `setup:signing` can't find the key yet ([#41](https://github.com/abdel-darwish-27/bambu-cloud-mcp/issues/41)) |
+| 2.09.02 (Linux, standalone AppImage) | Status, slicing, previews, print history and live camera work (community, X2D); `print_file` untested | Not available: `setup:signing` needs the Flatpak |
 
 If you rely on pause, resume and stop, hold Studio at 2.08.02 for now: `flatpak update --commit=68a634d4d733ce7acf79009095db6f7ca76625f0eb810eef1e92dc7adeba7852 com.bambulab.BambuStudio`, then `flatpak mask com.bambulab.BambuStudio`. Signing files you already made are kept in `~/.bambu-mcp/signing`, but haven't been tested with 2.09 yet.
 
