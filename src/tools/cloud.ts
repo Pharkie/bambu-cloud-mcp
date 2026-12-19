@@ -134,16 +134,37 @@ async function nativeAgentFrame(config: PrinterConnection["config"], out: string
  */
 type MotionAgent = { call(cmd: string, args: Record<string, unknown>, timeoutMs?: number): Promise<any> };
 
+let bedMoveRetryMs = 5000;
+export function setBedMoveRetryMs(ms: number): void { bedMoveRetryMs = ms; }
+
 async function lowerBed(agent: MotionAgent, serial: string, mm: number, uid: string): Promise<boolean> {
   if (!Number.isFinite(mm) || mm <= 0 || mm > 60) return false;
-  const gcode = `M211 S \nM211 X1 Y1 Z1\nM1002 push_ref_mode\nG91 \nG1 Z${mm.toFixed(1)} F900\nM1002 pop_ref_mode\nM211 R\n`;
+  return bedMove(agent, serial, `G91 \nG1 Z${mm.toFixed(1)} F900`, uid);
+}
+
+// Absolute Z (nozzle-to-plate gap) with firmware soft limits on; used to bring a fully lowered bed up into view.
+async function bedToHeight(agent: MotionAgent, serial: string, z: number, uid: string): Promise<boolean> {
+  if (!Number.isFinite(z) || z < 40 || z > 240) return false;
+  // An absolute move is idempotent, so an unacknowledged one can be resent safely (the plugin's channel and
+  // the 6 s reply window are flaky right after the agent starts).
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (await bedMove(agent, serial, `G90 \nG1 Z${z.toFixed(1)} F900`, uid)) return true;
+    await new Promise((res) => setTimeout(res, bedMoveRetryMs));
+  }
+  return false;
+}
+
+async function bedMove(agent: MotionAgent, serial: string, move: string, uid: string): Promise<boolean> {
+  const gcode = `M211 S \nM211 X1 Y1 Z1\nM1002 push_ref_mode\n${move}\nM1002 pop_ref_mode\nM211 R\n`;
   const json = JSON.stringify({ print: { command: "gcode_line", param: gcode, sequence_id: String(20000 + Math.floor(Math.random() * 9000)), user_id: uid } });
   let r: any = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 6; attempt++) {
     r = await agent.call("send", { dev: serial, json }, 40000).catch(() => null);
-    // -2 = the plugin had no printer channel and published nothing; re-prime it and try again
+    // -2 = the plugin had no printer channel and published nothing, so a retry can't double the move.
+    // Right after a print ends the channel can stay down for a minute: re-prime and wait before retrying.
     if (r?.send_rc !== -2) break;
     await agent.call("status", { dev: serial }, 30000).catch(() => null);
+    await new Promise((res) => setTimeout(res, bedMoveRetryMs));
   }
   const p = r?.reply?.print;
   return r?.send_rc === 0 && String(p?.result ?? "").toUpperCase() === "SUCCESS" && Number(p?.err_code ?? 0) === 0;
@@ -552,7 +573,8 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
   );
 
   // ---------------------------------------------------------------- camera
-  const inspectionInProgress = new Set<string>();
+  const viewHeights = new Map<string, number>();  // last bed height commanded by view_height_mm, per printer
+const inspectionInProgress = new Set<string>();
   const uncertainHome = new Set<string>();
   server.registerTool("bed_inspection_capabilities", {
     description: "Read-only model and bed-inspection capabilities. A candidate axis describes mechanics, not permission to move. Camera setup is not proof that a live feed is available.",
@@ -569,14 +591,17 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
     return { ...text(JSON.stringify(capabilities)), structuredContent: capabilities };
   });
   server.registerTool("home_and_inspect_bed", {
-    description: "Supervised bed inspection on a CoreXY printer with a validated profile (X1 so far). With the operator confirming the chamber and travel path are clear NOW, homes the axes if needed (Bambu's own signed homing command, verified from fresh telemetry), lowers the bed so the toolhead no longer hides the plate, then returns a live frame. Never moves the bed toward the nozzle, never starts a print, and never declares the bed clear. Use check_bed_clear for read-only inspection.",
+    description: "Supervised bed inspection on a CoreXY printer with a validated profile (X1 so far). With the operator confirming the chamber and travel path are clear NOW, homes the axes if needed (Bambu's own signed homing command, verified from fresh telemetry), lowers the bed so the toolhead no longer hides the plate (or, after a print has dropped the bed to the bottom, steps it up with view_height_mm so you can watch for tall objects), then returns a live frame. Never moves the bed closer than that, never starts a print, and never declares the bed clear. Use check_bed_clear for read-only inspection.",
     inputSchema: {
       printer: z.string().optional(),
       operator_confirmed_safe_to_home: z.literal(true),
       lower_bed_mm: z.number().min(0).max(60).default(30).describe("Lower the bed this far after homing (away from the nozzle) so the toolhead stops hiding the plate. 0 = no move."),
+      view_height_mm: z.number().min(40).max(240).optional().describe("Instead of lower_bed_mm: move the bed up to this gap below the nozzle, for when a finished print has dropped the bed " +
+        "to the bottom and the camera can't see the plate. Step it: start at 150, then at most 50 mm closer per call (150, 100, 60 on an X1). " +
+        "Look at every frame: if anything on the plate could reach the nozzle at the next step, stop there."),
     },
     annotations: { readOnlyHint: false, idempotentHint: false, destructiveHint: true },
-  }, async ({ printer, operator_confirmed_safe_to_home, lower_bed_mm }) => {
+  }, async ({ printer, operator_confirmed_safe_to_home, lower_bed_mm, view_height_mm }) => {
     const { config, mqtt } = one(fleet, printer);
     const result = (home: string, message: string, image: Content | null = null, bed = "not_moved") => ({
       structuredContent: { home, bed, bed_clearance: "unknown", evidence: image?.type === "image" ? "live_frame" : "unavailable" },
@@ -631,7 +656,26 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
         uncertainHome.delete(config.id);
       }
       let bed = "not_moved";
-      if (lower_bed_mm > 0) {
+      if (view_height_mm !== undefined) {
+        const s0 = await safeState();
+        if (!s0 || !allHomed(s0)) return result(wasHomed ? "already_homed" : "verified", "Printer state changed after homing; the bed was not moved.");
+        // Step down from the top: each call may bring the bed at most 50 mm closer than the last commanded height
+        // (first call: 150 mm or more), so the agent sees every stage and stops if anything tall is on the plate.
+        const last = viewHeights.get(config.id) ?? 200;
+        if (view_height_mm < last - 50) {
+          return result(wasHomed ? "already_homed" : "verified", `Step the bed up gradually: next view_height_mm must be at least ${last - 50} mm. Inspect each frame and stop if anything on the plate could reach the nozzle. The bed was not moved.`);
+        }
+        const uid = await agent.call("user_id", {}, 20000).then((r: any) => String(r?.user_id ?? "")).catch(() => "");
+        uncertainHome.add(config.id);
+        if (!await bedToHeight(agent, config.serialNumber!, view_height_mm, uid)) {
+          return result(wasHomed ? "already_homed" : "verified", "The printer did not acknowledge the bed move; it may still have moved. Check the printer; do not retry automatically.", null, "unverified");
+        }
+        uncertainHome.delete(config.id);
+        viewHeights.set(config.id, view_height_mm);
+        bed = "at_view_height";
+        await new Promise((r) => setTimeout(r, 15000));  // up to ~200 mm at F900
+      } else if (lower_bed_mm > 0) {
+        viewHeights.delete(config.id);
         const uid = await agent.call("user_id", {}, 20000).then((r: any) => String(r?.user_id ?? "")).catch(() => "");
         const s = await safeState();
         if (!s || !allHomed(s)) return result(wasHomed ? "already_homed" : "verified", "Printer state changed after homing; the bed was not lowered.");
@@ -644,7 +688,8 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       }
       const image = await liveFrame(config).catch(() => null);
       const summary = (wasHomed ? "Axes already reported homed." : "Fresh telemetry confirmed X, Y and Z homed.") +
-        (bed === "lowered" ? ` The printer acknowledged lowering the bed ${lower_bed_mm} mm.` : "");
+        (bed === "lowered" ? ` The printer acknowledged lowering the bed ${lower_bed_mm} mm.` : "") +
+        (bed === "at_view_height" ? ` The printer acknowledged moving the bed to ${view_height_mm} mm below the nozzle.` : "");
       return result(wasHomed ? "already_homed" : "verified", image?.type === "image"
         ? `${summary} Inspect the live frame. If any usable area is hidden, bed clearance remains unknown. This is not permission to print.`
         : `${summary} No fresh frame is available; bed clearance remains unknown.`, image, bed);

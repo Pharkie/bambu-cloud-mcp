@@ -188,3 +188,19 @@ test('bed-slingers, other CoreXY and unknown models expose capability/read-only 
     assert.equal((await call('check_bed_clear')).structuredContent.evidence, 'live_frame');
   }
 });
+
+test('view_height_mm steps the bed up at most 50 mm per call and needs a first step of 150 or more', async t => {
+  const moves = [];
+  const mqtt = { supportsMqttHoming: () => true, homeAxes: async () => ({ result: 'success' }),
+    requestInspectionStatus: async () => ({ _cached_at: new Date().toISOString(), gcode_state: 'FINISH', print_error: 0,
+      nozzle_target_temper: 0, bed_target_temper: 0, home_flag: 7 }) };
+  const agent = { call: async (cmd, a) => { if (cmd === 'send') moves.push(JSON.parse(a.json).print.param.match(/G1 Z([\d.]+)/)[1]);
+    return { user_id: '1', send_rc: 0, reply: { print: { result: 'SUCCESS' } } }; } };
+  const client = await withTool(t, async () => null, mqtt, '00W', agent);
+  const go = h => client.callTool({ name: 'home_and_inspect_bed', arguments: { printer: 'fixture-x1', operator_confirmed_safe_to_home: true, view_height_mm: h } });
+  assert.match((await go(60)).content[0].text, /at least 150 mm/);
+  await go(150); await go(100);
+  assert.match((await go(40)).content[0].text, /at least 50 mm/);
+  await go(60);
+  assert.deepEqual(moves, ['150.0', '100.0', '60.0']);
+});
