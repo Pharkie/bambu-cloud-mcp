@@ -10,40 +10,66 @@ const FLAT_CFG = '/home/u/.var/app/com.bambulab.BambuStudio/config/BambuStudio';
 const whichOf = (map) => (name) => map[name];
 const flatpakInstalled = () => true;
 const noFlatpakApp = () => false;
+const resolveLinux = (env, home, which, exists) => resolveStudio(env, home, which, exists, 'linux');
 
 test('flatpak wins when present, even if bambu-studio is on PATH', () => {
-  const s = resolveStudio({}, home, whichOf({ flatpak: '/usr/bin/flatpak', 'bambu-studio': '/x/bambu-studio' }), flatpakInstalled);
+  const s = resolveLinux({}, home, whichOf({ flatpak: '/usr/bin/flatpak', 'bambu-studio': '/x/bambu-studio' }), flatpakInstalled);
   assert.deepEqual(s, { kind: 'flatpak', bin: 'flatpak', configDir: FLAT_CFG });
 });
 
 test('native when flatpak is installed but Bambu Studio is not a flatpak', () => {
   const seen = [];
-  const s = resolveStudio({}, home, whichOf({ flatpak: '/usr/bin/flatpak', 'bambu-studio': '/x/bambu-studio' }), (p) => (seen.push(p), false));
+  const s = resolveLinux({}, home, whichOf({ flatpak: '/usr/bin/flatpak', 'bambu-studio': '/x/bambu-studio' }), (p) => (seen.push(p), false));
   assert.equal(s.kind, 'native');
   assert.deepEqual(seen, ['/home/u/.var/app/com.bambulab.BambuStudio']);
-  assert.equal(resolveStudio({}, home, whichOf({ flatpak: '/usr/bin/flatpak' }), noFlatpakApp).kind, 'flatpak');
+  assert.equal(resolveLinux({}, home, whichOf({ flatpak: '/usr/bin/flatpak' }), noFlatpakApp).kind, 'flatpak');
 });
 
 test('BAMBU_STUDIO_BIN: bare name goes through which, relative path becomes absolute', () => {
   const w = whichOf({ 'bambu-studio': '/x/bambu-studio' });
-  assert.equal(resolveStudio({ BAMBU_STUDIO_BIN: 'bambu-studio' }, home, w).bin, '/x/bambu-studio');
-  assert.equal(resolveStudio({ BAMBU_STUDIO_BIN: 'nope' }, home, w).bin, 'nope');
-  assert.equal(resolveStudio({ BAMBU_STUDIO_BIN: './bs' }, home, w).bin, path.resolve('./bs'));
+  assert.equal(resolveLinux({ BAMBU_STUDIO_BIN: 'bambu-studio' }, home, w).bin, '/x/bambu-studio');
+  assert.equal(resolveLinux({ BAMBU_STUDIO_BIN: 'nope' }, home, w).bin, 'nope');
+  assert.equal(resolveLinux({ BAMBU_STUDIO_BIN: './bs' }, home, w).bin, path.resolve('./bs'));
 });
 
 test('native when no flatpak but bambu-studio on PATH', () => {
-  const s = resolveStudio({}, home, whichOf({ 'bambu-studio': '/x/bambu-studio' }));
+  const s = resolveLinux({}, home, whichOf({ 'bambu-studio': '/x/bambu-studio' }));
   assert.deepEqual(s, { kind: 'native', bin: '/x/bambu-studio', configDir: '/home/u/.config/BambuStudio' });
 });
 
 test('falls back to flatpak when nothing is found', () => {
-  assert.equal(resolveStudio({}, home, whichOf({})).kind, 'flatpak');
+  assert.equal(resolveLinux({}, home, whichOf({})).kind, 'flatpak');
 });
 
 test('BAMBU_STUDIO_BIN forces native; BAMBU_STUDIO_CONFIG overrides the config dir', () => {
-  const s = resolveStudio({ BAMBU_STUDIO_BIN: '/opt/bs', BAMBU_STUDIO_CONFIG: '/cfg' }, home, whichOf({ flatpak: '/usr/bin/flatpak' }));
+  const s = resolveLinux({ BAMBU_STUDIO_BIN: '/opt/bs', BAMBU_STUDIO_CONFIG: '/cfg' }, home, whichOf({ flatpak: '/usr/bin/flatpak' }));
   assert.deepEqual(s, { kind: 'native', bin: '/opt/bs', configDir: '/cfg' });
-  assert.equal(resolveStudio({ BAMBU_STUDIO_CONFIG: '/cfg' }, home, whichOf({})).configDir, '/cfg');
+  assert.equal(resolveLinux({ BAMBU_STUDIO_CONFIG: '/cfg' }, home, whichOf({})).configDir, '/cfg');
+});
+
+const MAC_BIN = '/Applications/BambuStudio.app/Contents/MacOS/BambuStudio';
+const MAC_CFG = '/home/u/Library/Application Support/BambuStudio';
+const resolveMac = (env, which = whichOf({})) => resolveStudio(env, home, which, () => {
+  assert.fail('macOS detection must not inspect Flatpak paths');
+}, 'darwin');
+
+test('macOS uses the installed app bundle and Application Support config by default', () => {
+  assert.deepEqual(resolveMac({}, whichOf({ flatpak: '/usr/bin/flatpak' })),
+    { kind: 'native', bin: MAC_BIN, configDir: MAC_CFG });
+});
+
+test('macOS discovers native executables on PATH', () => {
+  assert.equal(resolveMac({}, whichOf({ 'bambu-studio': '/usr/local/bin/bambu-studio' })).bin, '/usr/local/bin/bambu-studio');
+  assert.equal(resolveMac({}, whichOf({ BambuStudio: '/opt/bin/BambuStudio' })).bin, '/opt/bin/BambuStudio');
+});
+
+test('macOS respects binary and config environment overrides', () => {
+  const w = whichOf({ custom: '/bin/custom', BambuStudio: MAC_BIN });
+  assert.deepEqual(resolveMac({ BAMBU_STUDIO_BIN: 'custom', BAMBU_STUDIO_CONFIG: '/custom/config' }, w),
+    { kind: 'native', bin: '/bin/custom', configDir: '/custom/config' });
+  assert.deepEqual(resolveMac({ BAMBU_STUDIO_BIN: './bs' }, w),
+    { kind: 'native', bin: path.resolve('./bs'), configDir: MAC_CFG });
+  assert.equal(resolveMac({ BAMBU_STUDIO_CONFIG: '/custom/config' }).configDir, '/custom/config');
 });
 
 test('slicerCommand wraps flatpak and runs native directly', () => {
@@ -122,6 +148,22 @@ test('resources: non-AppImage searches next to the binary', async () => {
   fs.writeFileSync(bin, '#!/bin/sh\n');
   cert(path.join(root, 'share', 'BambuStudio'));
   assert.equal(await studioResources({ kind: 'native', bin, configDir: '' }, {}, tmp()), path.join(root, 'bin', '..', 'share', 'BambuStudio'));
+});
+
+test('resources: macOS app bundle finds its certificate through the executable or a symlink', async (t) => {
+  const root = tmp();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const contents = path.join(root, 'BambuStudio.app', 'Contents');
+  const bin = path.join(contents, 'MacOS', 'BambuStudio');
+  fs.mkdirSync(path.dirname(bin), { recursive: true });
+  fs.writeFileSync(bin, 'fake macOS binary');
+  const resources = cert(path.join(contents, 'Resources'));
+  const alias = path.join(root, 'bambu-studio');
+  fs.symlinkSync(bin, alias);
+  for (const executable of [bin, alias]) {
+    assert.equal(await studioResources({ kind: 'native', bin: executable, configDir: '' }, {}, root,
+      async () => assert.fail('app bundles must not be extracted')), resources);
+  }
 });
 
 test('resources: tells the user what to set when nothing is found', async () => {

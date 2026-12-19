@@ -18,11 +18,14 @@ export function whichOnPath(name: string, env: NodeJS.ProcessEnv = process.env):
   return undefined;
 }
 
+const MAC_STUDIO_BIN = "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio";
+
 export function resolveStudio(
   env: NodeJS.ProcessEnv = process.env,
   home = os.homedir(),
   which: (name: string) => string | undefined = (n) => whichOnPath(n, env),
   exists: (p: string) => boolean = fs.existsSync,
+  platform: NodeJS.Platform = process.platform,
 ): Studio {
   let kind: Studio["kind"] = "flatpak";
   let bin = "flatpak";
@@ -30,12 +33,17 @@ export function resolveStudio(
     const v = env.BAMBU_STUDIO_BIN;
     kind = "native";
     bin = v.includes("/") ? path.resolve(v) : which(v) ?? v;
+  } else if (platform === "darwin") {
+    kind = "native";
+    bin = which("bambu-studio") ?? which("BambuStudio") ?? MAC_STUDIO_BIN;
   } else if (!which("flatpak") || !exists(path.join(home, ".var/app/com.bambulab.BambuStudio"))) {
     const native = which("bambu-studio");
     if (native) { kind = "native"; bin = native; }
   }
   const configDir = env.BAMBU_STUDIO_CONFIG ||
-    (kind === "flatpak" ? path.join(home, ".var/app/com.bambulab.BambuStudio/config/BambuStudio") : path.join(home, ".config/BambuStudio"));
+    (platform === "darwin"
+      ? path.join(home, "Library", "Application Support", "BambuStudio")
+      : kind === "flatpak" ? path.join(home, ".var/app/com.bambulab.BambuStudio/config/BambuStudio") : path.join(home, ".config/BambuStudio"));
   return { kind, bin, configDir };
 }
 
@@ -110,8 +118,9 @@ export async function studioResources(
     return res;
   }
   const dir = path.dirname(fs.realpathSync(studio.bin));
-  const found = [path.join(dir, "..", "resources"), path.join(dir, "..", "share", "BambuStudio"), "/usr/share/BambuStudio"]
-    .find((c) => fs.existsSync(path.join(c, CERT)));
+  const candidates = [path.join(dir, "..", "resources"), path.join(dir, "..", "share", "BambuStudio"), "/usr/share/BambuStudio"];
+  if (path.basename(dir) === "MacOS") candidates.unshift(path.join(dir, "..", "Resources"));
+  const found = candidates.find((c) => fs.existsSync(path.join(c, CERT)));
   if (!found) throw new Error(`Could not find Bambu Studio's resources next to ${studio.bin}. ${hint}`);
   return found;
 }

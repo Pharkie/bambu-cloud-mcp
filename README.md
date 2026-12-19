@@ -21,6 +21,8 @@ On **Linux**, install Bambu Studio from Flathub and sign in ([tested versions](#
 
 A standalone Bambu Studio (AppImage or native install) also works: it is used when `bambu-studio` is on your `PATH` and either `flatpak` is absent or Bambu Studio is not installed as a Flatpak. Override detection with `BAMBU_STUDIO_BIN` (binary), `BAMBU_STUDIO_CONFIG` (config folder, default `~/.config/BambuStudio`) and `BAMBU_STUDIO_RESOURCES` (resources folder with `cert/slicer_base64.cer`; extracted automatically from an AppImage). `setup:signing` (pause, resume and stop in cloud mode) still needs the Flatpak.
 
+On **macOS**, the slicer can locate `/Applications/BambuStudio.app/Contents/MacOS/BambuStudio` and the bundle’s `Contents/Resources` folder. The server and `scripts/export-presets.py` use `~/Library/Application Support/BambuStudio` for configuration. The same overrides apply. For a renamed or relocated app, point `BAMBU_STUDIO_BIN` at the executable inside the bundle. Run `python3 scripts/export-presets.py --list` to check preset discovery without contacting a printer. [Mac print support](docs/compatibility.md) is still experimental.
+
 ```bash
 git clone https://github.com/abdel-darwish-27/bambu-cloud-mcp.git
 cd bambu-cloud-mcp
