@@ -78,7 +78,7 @@ test('slicerCommand wraps flatpak and runs native directly', () => {
   assert.deepEqual(slicerCommand({ kind: 'native', bin: '/x/bs', configDir: '' }, ['--slice', '0'], home), ['/x/bs', ['--slice', '0']]);
 });
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'studio-test-'));
+const tmp = () => fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'studio-test-'));
 const cert = (root) => {
   fs.mkdirSync(path.join(root, 'cert'), { recursive: true });
   fs.writeFileSync(path.join(root, 'cert', 'slicer_base64.cer'), 'x');
