@@ -15,6 +15,8 @@ Find a model on MakerWorld, check how it will print, slice it with your Bambu St
 
 *Your assistant can look at the bed itself: it homes the printer, lowers the bed out of the toolhead's way and looks again. Real frames, cloud mode, no Bambu Studio. [How it works](#live-bed-inspection)*
 
+**Built to replace Bambu Studio, not to drive it.** Nothing here needs the Studio app running: the server loads Bambu's own networking plugin from your Studio install and runs Studio's command-line slicer in the background. Contributions follow the same rule, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Quick start
 
 On **Linux**, install Bambu Studio from Flathub and sign in ([tested versions](#compatibility)). You’ll also need Node.js 18+, `make`, `g++`, `curl`, `ffmpeg`, and Python 3 with Pillow.
@@ -167,7 +169,7 @@ Optional override: set `BAMBU_STUDIO_CAMERA_CAPTURE` to a trusted executable's a
 **Experimental macOS snapshots.** Set `BAMBU_STUDIO_CAMERA_PRINTER` to your printer ID and `BAMBU_STUDIO_CAMERA_CAPTURE` to the absolute path of one of these scripts. Select the same printer in Studio, restart the MCP server and try `check_bed_clear`. Both options require Python and ffmpeg on PATH. The server passes the configured host and serial to the trusted command in `BAMBU_CAMERA_HOST` and `BAMBU_CAMERA_EXPECTED_SERIAL`.
 
 - **LAN Only Liveview** · [scripts/mac_lan_camera.py](scripts/mac_lan_camera.py) uses the X2D’s encrypted local stream on port 322. Use Python 3.10+ with OpenSSL 1.1.1+ and a private IPv4 printer address. Studio must be installed in Applications with the printer access code saved. The script checks the serial against the printer certificate on port 8883, requires that same certificate for video and passes only H.264 data to ffmpeg. Tested with Studio closed. LAN Only Liveview can be used alongside Bambu Handy and cloud printing. This script does not change printer settings.
-- **Studio virtual camera** · [scripts/mac_camera.py](scripts/mac_camera.py) uses Studio’s installed camera tools and current session. Keep `cameratools/url.txt` private. If connection error `-90` repeats, play the selected printer’s live video in Studio and retry. The adapter cannot renew the session itself.
+- **Studio virtual camera (being retired, [#70](https://github.com/abdel-darwish-27/bambu-cloud-mcp/issues/70))** · needs Studio running, which this project avoids. [scripts/mac_camera.py](scripts/mac_camera.py) uses Studio’s installed camera tools and current session. Keep `cameratools/url.txt` private. If connection error `-90` repeats, play the selected printer’s live video in Studio and retry. The adapter cannot renew the session itself.
 
 Remove the two settings to restore normal camera selection. The adapters only supply live frames. If live capture fails, `camera_snapshot` may still offer a labelled SD recording. `check_bed_clear` never uses recordings.
 
