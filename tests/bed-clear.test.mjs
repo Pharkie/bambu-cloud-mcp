@@ -8,6 +8,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { registerCloudTools } from '../dist/tools/cloud.js';
 import { inspectionProfile } from '../dist/bed-inspection-models.js';
+import { plateCheckState } from '../dist/tools/cloud.js';
 
 async function withTool(t, capture, mqtt, prefix = '00W', agent) {
   const server = new McpServer({ name: 'fixture', version: '1.0.0' });
@@ -26,7 +27,7 @@ test('bed preflight publishes a read-only tool and returns image evidence, not c
   const client = await withTool(t, async config => { assert.equal(config.id, 'fixture-x1'); return image; });
   assert.equal((await client.listTools()).tools.find(x => x.name === 'check_bed_clear').annotations.readOnlyHint, true);
   const r = await client.callTool({ name: 'check_bed_clear', arguments: { printer: 'fixture-x1' } });
-  assert.deepEqual(r.structuredContent, { bed_clearance: 'unknown', evidence: 'live_frame' });
+  assert.deepEqual(r.structuredContent, { bed_clearance: 'unknown', evidence: 'live_frame', plate: 'unknown', printer_plate_check: 'unknown' });
   assert.deepEqual(r.content[1], image);
   assert.match(r.content[0].text, /not authorization to print/);
 });
@@ -35,7 +36,7 @@ for (const capture of [async () => null, async () => { throw new Error('private 
   test(`missing or failed stream returns unknown, without old frames or decoder details (${capture.toString()})`, async t => {
     const client = await withTool(t, capture);
     const r = await client.callTool({ name: 'check_bed_clear', arguments: { printer: 'fixture-x1' } });
-    assert.deepEqual(r.structuredContent, { bed_clearance: 'unknown', evidence: 'unavailable' });
+    assert.deepEqual(r.structuredContent, { bed_clearance: 'unknown', evidence: 'unavailable', plate: 'unknown', printer_plate_check: 'unknown' });
     assert.equal(r.content.length, 1);
     assert.match(r.content[0].text, /Ask for physical confirmation/);
     assert.doesNotMatch(r.content[0].text, /private decoder details/);
@@ -71,7 +72,7 @@ test('real MCP capture uses configured executable and discards output on failure
   assert.equal(r.content[1].data, jpeg.toString('base64'));
   await writeFile(exe, `${script}\nprocess.exit(1);`);
   const failed = await call();
-  assert.deepEqual(failed.structuredContent, { bed_clearance: 'unknown', evidence: 'unavailable' });
+  assert.deepEqual(failed.structuredContent, { bed_clearance: 'unknown', evidence: 'unavailable', plate: 'unknown', printer_plate_check: 'unknown' });
   assert.equal(failed.content.length, 1);
   await writeFile(exe, `#!${process.execPath}\nconsole.error("BAMBU_CAMERA_CONNECT_90: private"); process.exit(1);`);
   const retry = await call();
@@ -203,4 +204,11 @@ test('view_height_mm steps the bed up at most 50 mm per call and needs a first s
   assert.match((await go(40)).content[0].text, /at least 50 mm/);
   await go(60);
   assert.deepEqual(moves, ['150.0', '100.0', '60.0']);
+});
+
+test('build-plate check state comes from xcam and is unknown when not reported', () => {
+  assert.equal(plateCheckState({ xcam: { buildplate_marker_detector: true } }), 'on');
+  assert.equal(plateCheckState({ xcam: { buildplate_marker_detector: false } }), 'off');
+  assert.equal(plateCheckState({}), 'unknown');
+  assert.equal(plateCheckState(undefined), 'unknown');
 });

@@ -216,6 +216,16 @@ async function captureLiveFrame(config: PrinterConnection["config"], timeoutMs =
   }
 }
 
+
+// The printer's own build-plate check (xcam.buildplate_marker_detector) stops a print when no plate is fitted.
+// Its report can't say whether a plate is there (device.plate reads the same with and without one, #66).
+export function plateCheckState(status: any): "on" | "off" | "unknown" {
+  const v = status?.xcam?.buildplate_marker_detector;
+  return v === true ? "on" : v === false ? "off" : "unknown";
+}
+const plateCheckOff = "The printer's own build-plate check is off, so nothing stops a print on a bare bed: confirm in a live frame that a build plate is fitted.";
+const plateLook = "Also check a build plate is fitted: a bare heatbed can look like a smooth black plate, but shows printed calibration markers and warning text that a plate covers. If you can see them, the plate is missing.";
+
 export function registerCloudTools(server: McpServer, fleet: FleetManager, recipes = new PrintRecipes(), liveFrame = captureLiveFrame,
     motionAgent: () => MotionAgent | undefined = getCloudAgent,
     printAgent: () => (MotionAgent & { setAccessCode(code: string): void }) | undefined = getCloudAgent,
@@ -282,7 +292,8 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       `Printer: ${conn.config.name} (${conn.config.id})`,
       `Slice: ${info.model_id || "model not declared"} · ${check.expected ?? "material unknown"} · ${check.expectedColor ?? "colour unknown"}`,
       ...(check.slot === undefined ? [] : [`${ams_slot === undefined ? "Suggested" : "Selected"} tray: ${slotLabel(check.slot)} (index ${check.slot}) · reported ${check.tray?.material ?? "unknown material"} · ${check.tray?.color ?? "unknown colour"}`]),
-      check.guidance, weight, supply, "Nothing was uploaded or started. Confirm the tray, physical spool and clear bed before sending.",
+      check.guidance, weight, supply, ...(plateCheckState(status) === "off" ? [plateCheckOff] : []),
+      "Nothing was uploaded or started. Confirm the tray, physical spool and clear bed before sending.",
       ...(!reviewable ? [] : [`Review these print options: ${JSON.stringify({ file: abs, printer: conn.config.id, plate, ams_slot: check.slot, preview_id, ...(saved ? { expected_sha256: saved.sha256, name: saved.name } : {}) })}`,
         "The preview_id works once, for these exact options, for 10 minutes."]),
       ...(reviewable || !preview_id ? [] : [`Only after checking the warning above with the user: preview_id ${preview_id} (once, these exact options, 10 minutes).`]),
@@ -316,6 +327,7 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       shown ? `AMS mapping (filament -> tray): ${Object.entries(shown).map(([id, tray]) => `${id} -> ${slotLabel(tray)}`).join(", ")}`
         : `Choose a tray for every filament with ams_mapping, e.g. ${JSON.stringify(Object.fromEntries(filaments.map((f) => [f.id, "<tray>"])))}.`,
       grams > 0 ? `Estimated filament: ${Math.round(grams * 100) / 100} g in total. Enough filament: unknown.` : "Slicer weight estimate unavailable.",
+      ...(plateCheckState(status) === "off" ? [plateCheckOff] : []),
       "Nothing was uploaded or started. Confirm each tray, physical spool and clear bed before sending.",
       ...(!reviewable ? [] : [`Review these print options: ${JSON.stringify({ file: abs, printer: conn.config.id, plate, ams_mapping: shown, preview_id })}`,
         "The preview_id works once, for these exact options, for 10 minutes."]),
@@ -708,22 +720,25 @@ const inspectionInProgress = new Set<string>();
   });
 
   server.registerTool("check_bed_clear", {
-    description: "Read-only pre-print camera check. Returns a live frame, never a recording or permission to print. Does not move the bed, change settings, or start a print.",
+    description: "Read-only pre-print camera check. Returns a live frame, never a recording or permission to print, plus whether the printer's own build-plate check is on. Look for a missing build plate as well as objects. Does not move the bed, change settings, or start a print.",
     inputSchema: { printer: z.string().optional() },
     annotations: { readOnlyHint: true },
   }, async ({ printer }) => {
-    const { config } = one(fleet, printer);
+    const { config, mqtt } = one(fleet, printer);
     let hint = "";
     const image = await liveFrame(config).catch(error => {
       if (error instanceof StudioConnectionError) hint = " " + studioRecovery;
       return null;
     });
+    const printer_plate_check = plateCheckState(await mqtt?.requestStatus?.().catch(() => undefined));
     const evidence = image?.type === "image" ? "live_frame" : "unavailable";
-    const message = evidence === "live_frame"
-      ? "Bed clearance is not confirmed. Inspect the whole plate. If any part is hidden, leave clearance unknown and check in person. A clear-looking frame is advisory, not authorization to print."
-      : "Bed clearance unknown: no live camera frame available. Previous recordings are not used. Ask for physical confirmation." + hint;
+    const message = (evidence === "live_frame"
+      ? "Bed clearance is not confirmed. Inspect the whole plate. If any part is hidden, leave clearance unknown and check in person. A clear-looking frame is advisory, not authorization to print. " + plateLook
+      : "Bed clearance unknown: no live camera frame available. Previous recordings are not used. Ask for physical confirmation." + hint) +
+      (printer_plate_check === "off" ? " " + plateCheckOff : "");
     return {
-      structuredContent: { bed_clearance: "unknown", evidence },
+      // plate is only ever "unknown" here: a frame can show a plate is missing, never prove one is fitted
+      structuredContent: { bed_clearance: "unknown", evidence, plate: "unknown", printer_plate_check },
       content: image?.type === "image" ? [...text(message).content, image] : text(message).content,
     };
   });
