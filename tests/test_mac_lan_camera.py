@@ -1,5 +1,6 @@
 import io
 import os
+import ssl
 import tempfile
 import time
 import unittest
@@ -15,6 +16,32 @@ def packet(payload, seq=1, mark=True):
 
 
 class LocalCamera(unittest.TestCase):
+    @patch.object(lan.socket, "create_connection")
+    @patch.object(ssl.SSLContext, "wrap_socket", autospec=True)
+    @patch.object(ssl.SSLContext, "load_verify_locations")
+    def test_legacy_x1c_ca_still_requires_verified_printer(self, load, wrap, connect):
+        tls = wrap.return_value.__enter__.return_value
+        tls.getpeercert.side_effect = [{"subject": ((("commonName", "selected"),),)}, b"leaf"]
+        camera, leaf = lan.camera_context("192.168.1.7", "selected")
+        issuer = wrap.call_args.args[0]
+        self.assertFalse(issuer.verify_flags & ssl.VERIFY_X509_STRICT)
+        self.assertEqual(issuer.verify_mode, ssl.CERT_REQUIRED)
+        load.assert_any_call(cafile=lan.CA)
+        self.assertEqual(camera.verify_mode, ssl.CERT_REQUIRED)
+        self.assertEqual(leaf, b"leaf")
+        load.assert_any_call(cadata=leaf)
+
+    @patch.object(lan.socket, "create_connection")
+    @patch.object(ssl.SSLContext, "wrap_socket")
+    @patch.object(ssl.SSLContext, "load_verify_locations")
+    def test_wrong_certificate_serial_stops_before_video(self, load, wrap, connect):
+        tls = wrap.return_value.__enter__.return_value
+        tls.getpeercert.return_value = {"subject": ((("commonName", "other"),),)}
+        with self.assertRaisesRegex(ValueError, "Wrong printer"):
+            lan.snapshot("192.168.1.7", "selected", "test")
+        connect.assert_called_once_with(("192.168.1.7", 8883), timeout=3)
+        tls.sendall.assert_not_called()
+
     def test_interleaved_control_before_play_response(self):
         control = b"$\x01\x00\x06ab\r\ncd"
         stream = io.BytesIO(control * 2 + b"RTSP/1.0 200 OK\r\nCSeq: 4\r\n")

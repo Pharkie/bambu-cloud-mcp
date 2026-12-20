@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture one live X2D keyframe over LAN Only Liveview using Studio’s printer CA."""
+"""Capture one live X2D or X1C keyframe over LAN Only Liveview using Studio’s printer CA."""
 
 import base64
 import hashlib
@@ -21,7 +21,10 @@ CA = "/Applications/BambuStudio.app/Contents/Resources/cert/printer.cer"
 
 def camera_context(ip, serial):
     # The camera omits the issuer chain. Pin the same printer's verified MQTT leaf.
-    ca = ssl.create_default_context(cafile=CA)
+    # Python 3.13+ default contexts require keyUsage, absent on the legacy X1C
+    # issuer. Keep CERT_REQUIRED and trust only Studio's printer CA bundle.
+    ca = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ca.load_verify_locations(cafile=CA)
     ca.check_hostname = False
     with (
         socket.create_connection((ip, 8883), timeout=3) as tcp,
