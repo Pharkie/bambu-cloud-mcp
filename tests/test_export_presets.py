@@ -13,7 +13,7 @@ def studio(env, home, platform="linux"):
     spec = importlib.util.spec_from_file_location('export_presets', SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     with mock.patch.object(sys, 'platform', platform), mock.patch.dict(os.environ, {'HOME': home, **env}, clear=False):
-        for k in ('BAMBU_STUDIO_CONFIG', 'BAMBU_STUDIO_BIN'):
+        for k in ('BAMBU_STUDIO_CONFIG', 'BAMBU_STUDIO_BIN', 'APPDATA'):
             if k not in env:
                 os.environ.pop(k, None)
         spec.loader.exec_module(mod)
@@ -45,6 +45,14 @@ class StudioPath(unittest.TestCase):
             (Path(home) / '.var/app/com.bambulab.BambuStudio/config/BambuStudio').mkdir(parents=True)
             self.assertEqual(studio({}, home, 'darwin'), os.path.join(home, 'Library/Application Support/BambuStudio'))
             self.assertEqual(studio({'BAMBU_STUDIO_CONFIG': '/cfg'}, home, 'darwin'), '/cfg')
+
+    def test_windows_uses_appdata_and_honours_override(self):
+        with tempfile.TemporaryDirectory() as home:
+            (Path(home) / '.var/app/com.bambulab.BambuStudio/config/BambuStudio').mkdir(parents=True)
+            appdata = os.path.join(home, 'Jörg Roaming')
+            self.assertEqual(studio({'APPDATA': appdata}, home, 'win32'), os.path.join(appdata, 'BambuStudio'))
+            self.assertEqual(studio({}, home, 'win32'), os.path.join(home, 'AppData', 'Roaming', 'BambuStudio'))
+            self.assertEqual(studio({'APPDATA': appdata, 'BAMBU_STUDIO_CONFIG': '/cfg'}, home, 'win32'), '/cfg')
 
     def test_native_otherwise(self):
         with tempfile.TemporaryDirectory() as home:

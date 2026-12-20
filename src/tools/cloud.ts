@@ -12,6 +12,7 @@ import { capturePreview } from "../camera-preview.js";
 import { inspectionProfile } from "../bed-inspection-models.js";
 import { resolveStudio, slicerCommand } from "../studio.js";
 import { isBambuStartGcode } from "../start-gcode.js";
+import { zipEntries } from "../zip.js";
 import { pythonBin } from "../python.js";
 import { CloudAgentStartupError, getCloudAgent } from "../cloud-agent.js";
 import { describePrintResult } from "../print-result.js";
@@ -253,7 +254,8 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bambu-preflight-"));
     try {
       const png = path.join(dir, "plate.png");
-      const rendered = await run(pythonBin(), [path.join(ROOT, "scripts", "render_plate.py"), abs, png, "--plate", String(plate)], 120000);
+      // no Python only costs the preview, not the summary
+      const rendered = await Promise.resolve().then(() => run(pythonBin(), [path.join(ROOT, "scripts", "render_plate.py"), abs, png, "--plate", String(plate)], 120000)).catch(() => ({ code: 1 }));
       if (rendered.code !== 0 || !fs.existsSync(png)) return text(`${summary}\nPreview image unavailable. Verify the plate visually in Bambu Studio.`);
       return { content: [...text(summary).content, imageFile(png)] };
     } finally {
@@ -437,7 +439,8 @@ export function registerCloudTools(server: McpServer, fleet: FleetManager, recip
       }
       const file = path.join(dir, out3mf);
       const png = path.join(dir, `${base}_preview.png`);
-      const pr = await run(pythonBin(), [path.join(ROOT, "scripts", "render_plate.py"), file, png], 120000);
+      // no Python only costs the preview, not the finished slice
+      const pr = await Promise.resolve().then(() => run(pythonBin(), [path.join(ROOT, "scripts", "render_plate.py"), file, png], 120000)).catch(() => ({ code: 1 }));
       const content: Content[] = [{ type: "text", text: `Sliced: ${file}\n${summary}${trayNote}` }];
       if (pr.code === 0 && fs.existsSync(png)) content.push(imageFile(png));
       return { content };
@@ -799,8 +802,7 @@ const inspectionInProgress = new Set<string>();
       const args = [path.join(ROOT, "scripts", "analyze_model.py"), file, png, "--threshold", String(threshold_deg ?? 45)];
       if (orientations !== false) args.push("--orientations");
       if (file.toLowerCase().endsWith(".3mf")) {
-        const z = await run("unzip", ["-l", file], 10000);
-        if (z.out.includes("Metadata/plate_1.gcode")) args.push("--sliced");
+        if ((await zipEntries(file).catch(() => [] as string[])).includes("Metadata/plate_1.gcode")) args.push("--sliced");
       }
       const r = await run(pythonBin(), args, 300000);
       if (r.code !== 0) return text(`Analysis failed: ${(r.out || r.err).slice(-500)}`);

@@ -9,11 +9,20 @@ export interface Studio {
   configDir: string;
 }
 
-export function whichOnPath(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  for (const d of (env.PATH ?? "").split(path.delimiter)) {
-    if (!d) continue;
-    const p = path.resolve(d, name);
-    try { fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p; } catch {}
+// The Windows executable. bambu-studio.exe is a GUI-subsystem exe, so its stdout and stderr are empty even when redirected; callers rely on the exit code and result.json, never on parsing stdout.
+const WIN_EXE = "bambu-studio.exe";
+
+export function whichOnPath(name: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | undefined {
+  const win = platform === "win32";
+  // Windows: try each PATHEXT extension unless the name already has one; existing is enough, there is no X_OK
+  const exts = win ? (env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean) : [""];
+  const names = win && exts.some((e) => name.toLowerCase().endsWith(e.toLowerCase())) ? [name] : exts.map((e) => name + e);
+  for (const d of (env.PATH ?? "").split(win ? ";" : path.delimiter)) {
+    if (!d || (win && !path.win32.isAbsolute(d))) continue; // Windows: a relative entry means the current directory
+    for (const n of names) {
+      const p = path.resolve(d, n);
+      try { if (!win) fs.accessSync(p, fs.constants.X_OK); if (fs.statSync(p).isFile()) return p; } catch {}
+    }
   }
   return undefined;
 }
@@ -21,16 +30,24 @@ export function whichOnPath(name: string, env: NodeJS.ProcessEnv = process.env):
 export function resolveStudio(
   env: NodeJS.ProcessEnv = process.env,
   home = os.homedir(),
-  which: (name: string) => string | undefined = (n) => whichOnPath(n, env),
+  which: (name: string) => string | undefined = (n) => whichOnPath(n, env, platform),
   exists: (p: string) => boolean = fs.existsSync,
   platform: NodeJS.Platform = process.platform,
 ): Studio {
+  const win = platform === "win32";
+  const p = win ? path.win32 : path;
   let kind: Studio["kind"] = "flatpak";
   let bin = "flatpak";
   if (env.BAMBU_STUDIO_BIN) {
     const v = env.BAMBU_STUDIO_BIN;
     kind = "native";
-    bin = v.includes("/") ? path.resolve(v) : which(v) ?? v;
+    bin = (win ? /[\\/]|^[a-z]:/i.test(v) : v.includes("/")) ? p.resolve(v) : which(v) ?? v;
+  } else if (win) {
+    kind = "native";
+    const local = env.LOCALAPPDATA || p.join(home, "AppData", "Local");
+    const roots = [env.ProgramFiles || "C:\\Program Files", env["ProgramFiles(x86)"], p.join(local, "Programs")];
+    const installed = roots.filter((r): r is string => !!r).map((r) => p.join(r, "Bambu Studio", WIN_EXE));
+    bin = installed.find(exists) ?? which(WIN_EXE) ?? installed[0];
   } else if (platform === "darwin") {
     kind = "native";
     const binIn = (root: string) => path.join(root, "BambuStudio.app", "Contents", "MacOS", "BambuStudio");
@@ -42,7 +59,8 @@ export function resolveStudio(
   }
   const configPath = kind === "flatpak" ? ".var/app/com.bambulab.BambuStudio/config/BambuStudio"
     : platform === "darwin" ? "Library/Application Support/BambuStudio" : ".config/BambuStudio";
-  const configDir = env.BAMBU_STUDIO_CONFIG || path.join(home, configPath);
+  const configDir = env.BAMBU_STUDIO_CONFIG
+    || (win ? p.join(env.APPDATA || p.join(home, "AppData", "Roaming"), "BambuStudio") : path.join(home, configPath));
   return { kind, bin, configDir };
 }
 
@@ -88,6 +106,7 @@ export async function studioResources(
   env: NodeJS.ProcessEnv = process.env,
   home = os.homedir(),
   exec: (bin: string, args: string[], cwd: string) => Promise<void> = defaultExec,
+  platform: NodeJS.Platform = process.platform,
 ): Promise<string> {
   if (env.BAMBU_STUDIO_RESOURCES) return env.BAMBU_STUDIO_RESOURCES;
   if (studio.kind === "flatpak") return "/app/share/BambuStudio";
@@ -119,7 +138,8 @@ export async function studioResources(
     }
     return res;
   }
-  const found = [path.join(dir, "..", "resources"), path.join(dir, "..", "share", "BambuStudio"), "/usr/share/BambuStudio"]
+  // Windows installs keep resources beside the exe
+  const found = [...(platform === "win32" ? [path.join(dir, "resources")] : []), path.join(dir, "..", "resources"), path.join(dir, "..", "share", "BambuStudio"), "/usr/share/BambuStudio"]
     .find((c) => fs.existsSync(path.join(c, CERT)));
   if (!found) throw new Error(`Could not find Bambu Studio's resources next to ${studio.bin}. ${hint}`);
   return found;

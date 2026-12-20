@@ -180,3 +180,62 @@ test('native slicing passes a separate data directory as a single argument', () 
   assert.deepEqual(slicerCommand(native, ['--slice','0'], home, {BAMBU_STUDIO_DATA_DIR:'/isolated data'}),
     [native.bin, ['--datadir','/isolated data','--slice','0']]);
 });
+
+const WIN_HOME = 'C:\\Users\\Jörg';
+const WIN_ENV = { ProgramFiles: 'C:\\Program Files', 'ProgramFiles(x86)': 'C:\\Program Files (x86)',
+  LOCALAPPDATA: 'C:\\Users\\Jörg\\AppData\\Local', APPDATA: 'C:\\Users\\Jörg\\AppData\\Roaming' };
+const WIN_PF = 'C:\\Program Files\\Bambu Studio\\bambu-studio.exe';
+const WIN_CFG = 'C:\\Users\\Jörg\\AppData\\Roaming\\BambuStudio';
+
+test('Windows finds Studio under Program Files, x86, then the per-user install', () => {
+  const which = whichOf({ flatpak: 'C:\\x\\flatpak.exe' });
+  assert.deepEqual(platformStudio(WIN_ENV, WIN_HOME, which, (f) => f === WIN_PF, 'win32'), { kind: 'native', bin: WIN_PF, configDir: WIN_CFG });
+  const x86 = 'C:\\Program Files (x86)\\Bambu Studio\\bambu-studio.exe';
+  assert.equal(platformStudio(WIN_ENV, WIN_HOME, which, (f) => f === x86, 'win32').bin, x86);
+  const user = 'C:\\Users\\Jörg\\AppData\\Local\\Programs\\Bambu Studio\\bambu-studio.exe';
+  assert.equal(platformStudio(WIN_ENV, WIN_HOME, which, (f) => f === user, 'win32').bin, user);
+  // nothing installed: PATH, then the first candidate
+  assert.equal(platformStudio(WIN_ENV, WIN_HOME, whichOf({ 'bambu-studio.exe': 'D:\\bs\\bambu-studio.exe' }), () => false, 'win32').bin, 'D:\\bs\\bambu-studio.exe');
+  assert.equal(platformStudio(WIN_ENV, WIN_HOME, which, () => false, 'win32').bin, WIN_PF);
+});
+
+test('Windows defaults Program Files and APPDATA when unset; BAMBU_STUDIO_CONFIG still wins', () => {
+  const s = platformStudio({}, WIN_HOME, whichOf({}), () => false, 'win32');
+  assert.deepEqual(s, { kind: 'native', bin: WIN_PF, configDir: WIN_CFG });
+  assert.equal(platformStudio({ ...WIN_ENV, BAMBU_STUDIO_CONFIG: 'D:\\cfg' }, WIN_HOME, whichOf({}), () => false, 'win32').configDir, 'D:\\cfg');
+});
+
+test('Windows BAMBU_STUDIO_BIN: backslash, forward-slash and drive paths are paths, a bare name goes through which', () => {
+  const w = whichOf({ 'bambu-studio': 'C:\\bin\\bambu-studio.exe' });
+  const run = (v) => platformStudio({ ...WIN_ENV, BAMBU_STUDIO_BIN: v }, WIN_HOME, w, () => false, 'win32').bin;
+  assert.equal(run('D:\\Apps\\Bambu Studio\\bambu-studio.exe'), 'D:\\Apps\\Bambu Studio\\bambu-studio.exe');
+  assert.equal(run('D:/Apps/Bambu Studio/bambu-studio.exe'), 'D:\\Apps\\Bambu Studio\\bambu-studio.exe');
+  assert.equal(run('bambu-studio'), 'C:\\bin\\bambu-studio.exe');
+  assert.equal(run('nope'), 'nope');
+});
+
+test('whichOnPath on Windows splits PATH on ; and tries PATHEXT', async () => {
+  const { whichOnPath } = await import('../dist/studio.js');
+  const a = tmp(), b = tmp();
+  fs.writeFileSync(path.join(b, 'tool.EXE'), 'MZ'); // not executable: an existing file is enough on Windows
+  fs.writeFileSync(path.join(b, 'Python.exe'), 'MZ');
+  assert.equal(whichOnPath('tool', { PATH: `${a};${b}`, PATHEXT: '.COM;.EXE' }, 'win32'), path.join(b, 'tool.EXE'));
+  assert.equal(whichOnPath('tool', { PATH: `${a};${b}`, PATHEXT: '.COM;.BAT' }, 'win32'), undefined);
+  // a name that already has a PATHEXT extension is tried as-is, whatever the casing
+  assert.equal(whichOnPath('Python.exe', { PATH: `${a};${b}`, PATHEXT: '.com;.exe' }, 'win32'), path.join(b, 'Python.exe'));
+  // default PATHEXT
+  assert.equal(whichOnPath('tool', { PATH: b }, 'win32'), path.join(b, 'tool.EXE'));
+  // POSIX still needs the execute bit
+  assert.equal(whichOnPath('tool.EXE', { PATH: b }, 'linux'), undefined);
+});
+
+test('Windows resources sit next to the exe; a PE binary is not an AppImage', async () => {
+  const root = path.join(tmp(), 'Bambu Studio');
+  fs.mkdirSync(root);
+  const bin = path.join(root, 'bambu-studio.exe');
+  fs.writeFileSync(bin, Buffer.concat([Buffer.from('MZ'), Buffer.alloc(64)]));
+  const res = cert(path.join(root, 'resources'));
+  const s = { kind: 'native', bin, configDir: '' };
+  assert.equal(await studioResources(s, {}, tmp(), undefined, 'win32'), fs.realpathSync(res));
+  await assert.rejects(studioResources(s, {}, tmp(), undefined, 'linux'), /BAMBU_STUDIO_RESOURCES/);
+});

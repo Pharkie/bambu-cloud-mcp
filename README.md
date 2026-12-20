@@ -17,9 +17,11 @@ Find a model on MakerWorld, check how it will print, slice it with your Bambu St
 
 ## Quick start
 
-On **Linux**, install Bambu Studio from Flathub and sign in ([tested versions](#compatibility)). You’ll also need Node.js 18+, `make`, `g++`, `curl`, `unzip`, `ffmpeg`, and Python 3 with Pillow.
+On **Linux**, install Bambu Studio from Flathub and sign in ([tested versions](#compatibility)). You’ll also need Node.js 18+, `make`, `g++`, `curl`, `ffmpeg`, and Python 3 with Pillow.
 
 A standalone Bambu Studio (AppImage or native install) also works: it is used when `bambu-studio` is on your `PATH` and either `flatpak` is absent or Bambu Studio is not installed as a Flatpak. Override detection with `BAMBU_STUDIO_BIN` (binary), `BAMBU_STUDIO_CONFIG` (config folder, default `~/.config/BambuStudio`) and `BAMBU_STUDIO_RESOURCES` (resources folder with `cert/slicer_base64.cer`; extracted automatically from an AppImage). `setup:signing` (pause, resume and stop in cloud mode) still needs the Flatpak.
+
+On **Windows**, install Bambu Studio with the official installer and sign in once. The server finds `bambu-studio.exe` under `Program Files\Bambu Studio` (or `%LOCALAPPDATA%\Programs`, or on `PATH`) and uses `%APPDATA%\BambuStudio` for presets; the same `BAMBU_STUDIO_*` overrides apply. Install Node.js 18+, Python 3 from python.org with Pillow and shapely (or point `BAMBU_PYTHON` at `python.exe`), and `ffmpeg`. Run the preset export as `python scripts\export-presets.py`. `bambu-studio.exe` is a GUI program, so slicing reports through its exit code and `result.json` rather than console output.
 
 ```bash
 git clone https://github.com/abdel-darwish-27/bambu-cloud-mcp.git
@@ -187,6 +189,7 @@ Remove the two settings to restore normal camera selection. The adapters only su
 | 2.08.02 (Linux, Flathub) | Verified | Verified |
 | 2.09.02 (Linux, Flathub) | Status, slicing, previews and SD camera stills work (community, H2C); `print_file` and the live camera untested | `setup:signing` can't find the key yet ([#41](https://github.com/abdel-darwish-27/bambu-cloud-mcp/issues/41)) |
 | 2.09.02 (Linux, standalone AppImage) | Status, slicing, previews, print history and live camera work (community, X2D); `print_file` untested | Not available: `setup:signing` needs the Flatpak |
+| 2.09.02 (Windows 11, installer) | Studio discovery, preset export, slicing and previews work (X2D); `print_file` untested | Not available: `setup:signing` needs the Linux Flatpak |
 
 If you rely on pause, resume and stop, hold Studio at 2.08.02 for now: `flatpak update --commit=68a634d4d733ce7acf79009095db6f7ca76625f0eb810eef1e92dc7adeba7852 com.bambulab.BambuStudio`, then `flatpak mask com.bambulab.BambuStudio`. Signing files you already made are kept in `~/.bambu-mcp/signing`, but haven't been tested with 2.09 yet.
 

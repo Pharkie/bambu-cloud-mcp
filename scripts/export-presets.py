@@ -14,9 +14,11 @@ usage:
 import argparse, glob, json, os, re, sys
 
 _FLATPAK = os.path.expanduser("~/.var/app/com.bambulab.BambuStudio/config/BambuStudio")
-# Match resolveStudio for macOS, explicit overrides and Linux installations.
+# Match resolveStudio for macOS, Windows, explicit overrides and Linux installations.
 STUDIO = os.environ.get("BAMBU_STUDIO_CONFIG") or (
     os.path.expanduser("~/Library/Application Support/BambuStudio") if sys.platform == "darwin"
+    else os.path.join(os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming"),
+                      "BambuStudio") if sys.platform == "win32"
     else _FLATPAK if os.path.isdir(_FLATPAK) and not os.environ.get("BAMBU_STUDIO_BIN")
     else os.path.expanduser("~/.config/BambuStudio"))
 

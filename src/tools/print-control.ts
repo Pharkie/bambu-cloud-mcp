@@ -2,14 +2,11 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { FleetManager, PrinterConnection } from "../fleet-manager.js";
 import { downloadFile } from "../ftp-client.js";
-import { execFile } from "child_process";
-import { promisify } from "util";
 import { tmpdir } from "os";
 import { join } from "path";
 import { mkdtemp, rm } from "fs/promises";
+import { readZipEntry, zipEntries } from "../zip.js";
 import { getSigningMaterial, SETUP_HINT } from "../signing.js";
-
-const unzip = promisify(execFile);
 
 /** Resolve the plate and AMS mapping before either SD print tool submits a job. */
 export async function resolveSdPrint(
@@ -36,8 +33,7 @@ export async function resolveSdPrint(
     try {
       const remotePath = `${conn.mqtt.sd3mfDirectory(path)}/${file}`;
       await download(conn.config.host, conn.config.accessCode, remotePath, archive);
-      const { stdout } = await unzip("unzip", ["-Z1", archive]);
-      const plates = stdout.split(/\r?\n/).flatMap((entry) => {
+      const plates = (await zipEntries(archive)).flatMap((entry) => {
         const match = /^Metadata\/plate_([1-9]\d*)\.gcode$/.exec(entry);
         return match && Number.isSafeInteger(Number(match[1])) ? [Number(match[1])] : [];
       });
@@ -49,8 +45,7 @@ export async function resolveSdPrint(
     if (!needsMapping) return { plate: resolvedPlate, ams_mapping };
 
     try {
-      const { stdout } = await unzip("unzip", ["-p", archive, `Metadata/plate_${resolvedPlate}.json`]);
-      const { filament_colors: colors, filament_ids: ids } = JSON.parse(stdout);
+      const { filament_colors: colors, filament_ids: ids } = JSON.parse((await readZipEntry(archive, `Metadata/plate_${resolvedPlate}.json`)).toString("utf8"));
       if (!Array.isArray(colors) || !Array.isArray(ids) || !ids.length || colors.length !== ids.length ||
           ids.some((id) => !Number.isInteger(id) || id < 0 || id > 255) || new Set(ids).size !== ids.length) {
         throw new Error("Invalid filament metadata");
