@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { pythonBin } from '../dist/python.js';
 import { mappingArrays, mappingObject, resolveMapping, selectionKey } from '../dist/ams-mapping.js';
 import { PrintRecipes } from '../dist/print-recipes.js';
 import { registerCloudTools } from '../dist/tools/cloud.js';
@@ -47,7 +48,7 @@ test('preflight_print and print_file map every filament of a multi-colour plate'
   const dir = await mkdtemp(join(tmpdir(), 'bambu-mapping-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, 'two-colour.3mf');
-  execFileSync('python3', ['-c', `import json, zipfile, sys
+  execFileSync(pythonBin(), ['-c', `import json, zipfile, sys
 with zipfile.ZipFile(sys.argv[1], 'w') as z:
     z.writestr('Metadata/plate_1.gcode', '; fixture\\nG1 X0 Y0 Z0.2\\n')
     z.writestr('Metadata/project_settings.config', json.dumps({'filament_colour': ['#FFFFFF'] * 16}))
@@ -108,7 +109,7 @@ test('a single-filament plate still sends only the legacy slot', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'bambu-mapping-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, 'one.3mf');
-  execFileSync('python3', ['-c', `import zipfile, sys
+  execFileSync(pythonBin(), ['-c', `import zipfile, sys
 with zipfile.ZipFile(sys.argv[1], 'w') as z:
     z.writestr('Metadata/plate_1.gcode', '; fixture\\n')
     z.writestr('Metadata/slice_info.config', '<config><plate><metadata key="index" value="1"/><filament id="1" type="PLA" color="#00AE42" used_g="3"/></plate></config>')

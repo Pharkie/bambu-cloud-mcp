@@ -30,7 +30,7 @@ test('BAMBU_STUDIO_BIN: bare name goes through which, relative path becomes abso
   const w = whichOf({ 'bambu-studio': '/x/bambu-studio' });
   assert.equal(resolveStudio({ BAMBU_STUDIO_BIN: 'bambu-studio' }, home, w).bin, '/x/bambu-studio');
   assert.equal(resolveStudio({ BAMBU_STUDIO_BIN: 'nope' }, home, w).bin, 'nope');
-  assert.equal(resolveStudio({ BAMBU_STUDIO_BIN: './bs' }, home, w).bin, path.resolve('./bs'));
+  assert.equal(resolveStudio({ BAMBU_STUDIO_BIN: './bs' }, home, w).bin, path.posix.resolve('./bs'));
 });
 
 test('native when no flatpak but bambu-studio on PATH', () => {
@@ -142,7 +142,7 @@ test('native agent gets the distro CA bundle unless the user chose one', () => {
   assert.deepEqual(caBundleEnv({}, has()), {});
 });
 
-test('whichOnPath returns an absolute path for a relative PATH entry', async () => {
+test('whichOnPath returns an absolute path for a relative PATH entry', { skip: process.platform === 'win32' && 'POSIX lookup: needs the execute bit and no PATHEXT' }, async () => {
   const { whichOnPath } = await import('../dist/studio.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'which-'));
   fs.writeFileSync(path.join(dir, 'tool'), '#!/bin/sh\n', { mode: 0o755 });
@@ -225,8 +225,8 @@ test('whichOnPath on Windows splits PATH on ; and tries PATHEXT', async () => {
   assert.equal(whichOnPath('Python.exe', { PATH: `${a};${b}`, PATHEXT: '.com;.exe' }, 'win32'), path.join(b, 'Python.exe'));
   // default PATHEXT
   assert.equal(whichOnPath('tool', { PATH: b }, 'win32'), path.join(b, 'tool.EXE'));
-  // POSIX still needs the execute bit
-  assert.equal(whichOnPath('tool.EXE', { PATH: b }, 'linux'), undefined);
+  // POSIX still needs the execute bit (a Windows host has no X_OK to check)
+  if (process.platform !== 'win32') assert.equal(whichOnPath('tool.EXE', { PATH: b }, 'linux'), undefined);
 });
 
 test('Windows resources sit next to the exe; a PE binary is not an AppImage', async () => {

@@ -19,3 +19,22 @@ jobs:
       - run: python3 signing/open-bamboo-networking/fetch_slicer_credentials.py --self-test
       - run: python3 -m py_compile signing/setup.py signing/open-bamboo-networking/*.py
       - run: python3 -m py_compile scripts/*.py
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install cryptography Pillow "shapely>=2,<3"
+      - run: npm ci
+      - run: npm test
+      - run: npm run build:agent:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-agents
+          path: agent/*.exe
+          if-no-files-found: error

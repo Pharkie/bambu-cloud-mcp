@@ -5,6 +5,8 @@ dist/
 .mcp.json
 agent/bambu_agent
 agent/bambu_preview
+agent/*.exe
+agent/*.obj
 __pycache__/
 
 # local planning-tool output

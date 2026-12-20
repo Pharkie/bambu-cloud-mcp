@@ -1,9 +1,17 @@
 // One X2D chamber preview using Studio's file transfer ABI v1
 // (v02.09.02.65 FileTransferUtils.hpp and MediaPlayCtrl.cpp). No cloud profile.
+#ifdef _WIN32
+#include <winsock2.h>  // before windows.h (dl_compat.h)
+#include <ws2tcpip.h>
+#include <fcntl.h>
+#include <io.h>
+#pragma comment(lib, "ws2_32.lib")
+#else
 #include <arpa/inet.h>
-#include <dlfcn.h>
 #include <sys/resource.h>
 #include <unistd.h>
+#endif
+#include "dl_compat.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -23,7 +31,7 @@ struct Result {
 static void *module;
 template<class T> static T symbol(const char *name) {
     auto p = dlsym(module, name);
-    if (!p) std::_Exit(1);
+    if (!p) quit(1);
     return reinterpret_cast<T>(p);
 }
 
@@ -68,7 +76,11 @@ static bool capture(const char *plugin, const char *profile, int out) {
             if (!r.ec && !r.response_ec && r.bytes && r.size >= 100 && r.size <= 8 * 1024 * 1024) {
                 uint32_t offset = 0;
                 while (offset < r.size) {
+#ifdef _WIN32
+                    auto n = _write(out, r.bytes + offset, r.size - offset);
+#else
                     auto n = write(out, r.bytes + offset, r.size - offset);
+#endif
                     if (n <= 0) break;
                     offset += n;
                 }
@@ -83,11 +95,28 @@ static bool capture(const char *plugin, const char *profile, int out) {
     return ok;
 }
 
+#ifdef _WIN32
+// wmain: argv in UTF-16, so a profile under C:\Users\Jörg survives; the plugin takes UTF-8.
+int wmain(int argc, wchar_t **wargv) {
+    // no crash dialog or core: the Windows side of RLIMIT_CORE 0
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    WSADATA wsa;
+    // the JPEG goes out through a binary duplicate of stdout; never newline-translated
+    _setmode(_fileno(stdout), _O_BINARY);
+    int out = _dup(_fileno(stdout));
+    if (argc != 3 || out < 0 || _setmode(out, _O_BINARY) == -1 || WSAStartup(MAKEWORD(2, 2), &wsa) ||
+        !freopen("NUL", "w", stdout) || !freopen("NUL", "w", stderr)) return 1;
+    const std::string plugin = wide_to_u8(wargv[1]), profile = wide_to_u8(wargv[2]);
+    const bool ok = capture(plugin.c_str(), profile.c_str(), out);
+    quit(_close(out) == 0 && ok ? 0 : 1);
+}
+#else
 int main(int argc, char **argv) {
     const rlimit limit{0, 0};
     int out = dup(STDOUT_FILENO);
     if (argc != 3 || out < 0 || setrlimit(RLIMIT_CORE, &limit) ||
         !freopen("/dev/null", "w", stdout) || !freopen("/dev/null", "w", stderr)) return 1;
     // The vendor agent owns background threads. Exit without static destructors.
-    std::_Exit(capture(argv[1], argv[2], out) ? 0 : 1);
+    quit(capture(argv[1], argv[2], out) ? 0 : 1);
 }
+#endif

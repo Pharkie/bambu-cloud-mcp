@@ -1,5 +1,6 @@
 import io
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -52,6 +53,7 @@ class Camera(unittest.TestCase):
         popen.return_value.terminate.assert_called_once()
         popen.return_value.wait.assert_called_once()
 
+    @unittest.skipIf(sys.platform == "win32", "runs #! executables (mac_camera.py and a /bin/sh helper), which Windows cannot")
     @patch.dict("os.environ", {"BAMBU_CAMERA_EXPECTED_SERIAL": "test"})
     def test_executable_captures_private_jpeg(self):
         import os

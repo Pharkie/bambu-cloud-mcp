@@ -49,6 +49,12 @@ Run `./agent/bambu_agent --check-plugin` to load the installed Mac networking li
 
 The Mac agent is experimental and disabled by default. Setting `BAMBU_MAC_AGENT=1` in the server environment opts in to the Studio networking plugin, which can contact Bambu's cloud and control printers. Leave it unset for discovery and slicing. The server still honours `BAMBU_TRANSPORT=lan`. A successful plugin check alone tells you nothing about live print submission or Handy notifications.
 
+### Windows (experimental)
+
+Build the helpers with `npm run build:agent:win` (instead of `build:agent`, which needs `make`). It uses MSVC (x64, `/MD`, Release, matching Bambu Studio) from the Visual Studio 2022 C++ build tools, found through `vswhere`. `agent\bambu_agent.exe --check-plugin` loads `%APPDATA%\BambuStudio\plugins\bambu_networking.dll` and prints its version without signing in.
+
+Like the Mac agent, the Windows agent stays off until you set `BAMBU_WIN_AGENT=1`; it then uses Studio's own login for cloud features such as `print_history`. Cloud HTTPS works without `SSL_CERT_FILE` on Windows. The helpers load the plugin's DLLs only from the plugins folder and System32; `--check-plugin` also loads `BambuSource.dll` to confirm the camera's DLLs resolve. For camera stills on Windows use `source=preview` on the X2D: the Windows plugin answers this server's live-video request with "The specified resource is forbidden", so the live path falls back to LAN Only Liveview (RTSPS) or SD recordings. Pause, resume and stop in cloud mode aren't available on Windows (`setup:signing` is Linux-only); use LAN mode for those. Running npm test on Windows needs openssl on PATH (Git for Windows provides it).
+
 ## From model to print
 
 ### 01 · Find a design
@@ -189,7 +195,7 @@ Remove the two settings to restore normal camera selection. The adapters only su
 | 2.08.02 (Linux, Flathub) | Verified | Verified |
 | 2.09.02 (Linux, Flathub) | Status, slicing, previews and SD camera stills work (community, H2C); `print_file` and the live camera untested | `setup:signing` can't find the key yet ([#41](https://github.com/abdel-darwish-27/bambu-cloud-mcp/issues/41)) |
 | 2.09.02 (Linux, standalone AppImage) | Status, slicing, previews, print history and live camera work (community, X2D); `print_file` untested | Not available: `setup:signing` needs the Flatpak |
-| 2.09.02 (Windows 11, installer) | Studio discovery, preset export, slicing and previews work (X2D); `print_file` untested | Not available: `setup:signing` needs the Linux Flatpak |
+| 2.09.02 (Windows 11, installer) | Status, slicing, previews, print history (with `BAMBU_WIN_AGENT=1`) and the X2D LAN preview work (X2D); the plugin refuses live video (403); `print_file` untested | Not available: `setup:signing` needs the Linux Flatpak |
 
 If you rely on pause, resume and stop, hold Studio at 2.08.02 for now: `flatpak update --commit=68a634d4d733ce7acf79009095db6f7ca76625f0eb810eef1e92dc7adeba7852 com.bambulab.BambuStudio`, then `flatpak mask com.bambulab.BambuStudio`. Signing files you already made are kept in `~/.bambu-mcp/signing`, but haven't been tested with 2.09 yet.
 

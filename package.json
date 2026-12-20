@@ -19,6 +19,7 @@
     "start": "node dist/index.js",
     "dev": "tsc --watch",
     "build:agent": "make -C agent",
+    "build:agent:win": "node scripts/build-agent-windows.mjs",
     "login": "node scripts/makerworld-login.mjs",
     "setup:signing": "python3 signing/setup.py"
   },

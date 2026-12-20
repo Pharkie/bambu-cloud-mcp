@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { pythonBin } from '../dist/python.js';
 import { assessFilament, sameColour } from '../dist/print-preflight.js';
 import { PrintRecipes } from '../dist/print-recipes.js';
 import { registerCloudTools } from '../dist/tools/cloud.js';
@@ -44,7 +45,7 @@ test('registered tools save the exact selected plate, recheck the spool, and rej
   const dir = await mkdtemp(join(tmpdir(), 'bambu-recipes-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, 'job.3mf');
-  execFileSync('python3', ['-c', `import zipfile, sys
+  execFileSync(pythonBin(), ['-c', `import zipfile, sys
 with zipfile.ZipFile(sys.argv[1], 'w') as z:
     z.writestr('Metadata/plate_2.gcode', '; fixture\\nG1 X0 Y0 Z0.2\\nG1 X5 Y5 E1\\n')
     z.writestr('Metadata/slice_info.config', '<config><plate><metadata key="index" value="2"/><filament id="1" type="ABS" color="#00AE42" used_g="12.5"/></plate></config>')

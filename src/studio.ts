@@ -35,7 +35,8 @@ export function resolveStudio(
   platform: NodeJS.Platform = process.platform,
 ): Studio {
   const win = platform === "win32";
-  const p = win ? path.win32 : path;
+  // explicit flavours so tests can resolve any platform's paths on any host
+  const p = win ? path.win32 : path.posix;
   let kind: Studio["kind"] = "flatpak";
   let bin = "flatpak";
   if (env.BAMBU_STUDIO_BIN) {
@@ -50,17 +51,17 @@ export function resolveStudio(
     bin = installed.find(exists) ?? which(WIN_EXE) ?? installed[0];
   } else if (platform === "darwin") {
     kind = "native";
-    const binIn = (root: string) => path.join(root, "BambuStudio.app", "Contents", "MacOS", "BambuStudio");
-    const bundled = [binIn("/Applications"), binIn(path.join(home, "Applications"))];
+    const binIn = (root: string) => p.join(root, "BambuStudio.app", "Contents", "MacOS", "BambuStudio");
+    const bundled = [binIn("/Applications"), binIn(p.join(home, "Applications"))];
     bin = bundled.find(exists) ?? which("bambu-studio") ?? bundled[0];
-  } else if (!which("flatpak") || !exists(path.join(home, ".var/app/com.bambulab.BambuStudio"))) {
+  } else if (!which("flatpak") || !exists(p.join(home, ".var/app/com.bambulab.BambuStudio"))) {
     const native = which("bambu-studio");
     if (native) { kind = "native"; bin = native; }
   }
   const configPath = kind === "flatpak" ? ".var/app/com.bambulab.BambuStudio/config/BambuStudio"
     : platform === "darwin" ? "Library/Application Support/BambuStudio" : ".config/BambuStudio";
   const configDir = env.BAMBU_STUDIO_CONFIG
-    || (win ? p.join(env.APPDATA || p.join(home, "AppData", "Roaming"), "BambuStudio") : path.join(home, configPath));
+    || (win ? p.join(env.APPDATA || p.join(home, "AppData", "Roaming"), "BambuStudio") : p.join(home, configPath));
   return { kind, bin, configDir };
 }
 

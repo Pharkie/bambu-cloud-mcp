@@ -24,10 +24,10 @@ export interface AgentReply {
   [k: string]: any;
 }
 
-export function defaultAgentPath(): string {
+export function defaultAgentPath(platform: NodeJS.Platform = process.platform): string {
   if (process.env.BAMBU_AGENT_BIN) return process.env.BAMBU_AGENT_BIN;
   // dist/cloud-agent.js -> ../agent/bambu_agent
-  return path.resolve(__dirname, "..", "agent", "bambu_agent");
+  return path.resolve(__dirname, "..", "agent", platform === "win32" ? "bambu_agent.exe" : "bambu_agent");
 }
 
 function slicerUuid(): string {
@@ -64,13 +64,16 @@ export class CloudAgent {
   private ready?: Promise<AgentReply>;
   private accessCode = "";
 
-  constructor(private bin = defaultAgentPath(), private resources: typeof studioResources = studioResources) {}
+  // args: the agent takes none; tests run a Node fixture through process.execPath
+  constructor(private bin = defaultAgentPath(), private resources: typeof studioResources = studioResources, private args: string[] = []) {}
 
   static available(platform: NodeJS.Platform = process.platform): boolean {
     // Installing a Mac build must not silently switch an existing LAN setup to cloud.
     if (platform === "darwin" && process.env.BAMBU_MAC_AGENT !== "1") return false;
-    const plugin = platform === "darwin" ? "libbambu_networking.dylib" : "libbambu_networking.so";
-    return fs.existsSync(defaultAgentPath()) &&
+    if (platform === "win32" && process.env.BAMBU_WIN_AGENT !== "1") return false;
+    const plugin = platform === "darwin" ? "libbambu_networking.dylib"
+      : platform === "win32" ? "bambu_networking.dll" : "libbambu_networking.so";
+    return fs.existsSync(defaultAgentPath(platform)) &&
       fs.existsSync(path.join(resolveStudio().configDir, "plugins", plugin));
   }
 
@@ -99,7 +102,7 @@ export class CloudAgent {
         // stop() or a newer start while resources were pending: don't spawn an orphan
         if (this.ready !== p) throw new Error("bambu_agent start superseded");
         // the access code goes in the child's environment (owner-only /proc), never on a command line
-        const proc = (this.proc = spawn(this.bin, [], {
+        const proc = (this.proc = spawn(this.bin, this.args, {
           stdio: ["pipe", "pipe", "pipe"],
           env: {
             ...process.env,

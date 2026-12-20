@@ -1,15 +1,16 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { connect } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { inspectionProfile } from "./bed-inspection-models.js";
+import { resolveStudio } from "./studio.js";
 import type { PrinterConfig } from "./types.js";
 
-const helper = fileURLToPath(new URL("../agent/bambu_preview", import.meta.url));
-const mac = process.platform === "darwin";
+export const helperPath = (platform: NodeJS.Platform = process.platform) =>
+  fileURLToPath(new URL(platform === "win32" ? "../agent/bambu_preview.exe" : "../agent/bambu_preview", import.meta.url));
 const maxBytes = 8 * 1024 * 1024;
 
 export function previewTarget(config: PrinterConfig): boolean {
@@ -38,9 +39,39 @@ async function verify(config: PrinterConfig, ca: Buffer): Promise<void> {
   await peer(6000, await peer(8883));
 }
 
-function readPreview(config: PrinterConfig, plugin: string, profile: string): Promise<Buffer | null> {
+/** The networking plugin the helper loads and the printer CA, or null where unsupported or unsafe. */
+export function previewPaths(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform,
+  home = homedir()): { plugin: string; ca: string } | null {
+  let plugin = env.BAMBU_PREVIEW_PLUGIN, ca = env.BAMBU_PREVIEW_CA;
+  if (platform === "win32") {
+    const studio = resolveStudio(env, home, undefined, existsSync, platform);
+    plugin ||= win32.join(studio.configDir, "plugins", "bambu_networking.dll");
+    ca ||= win32.join(win32.dirname(studio.bin), "resources", "cert", "printer.cer");
+    // LoadLibraryExW needs a full drive or UNC path; ';' would split the child's PATH
+    return /^([a-z]:[\\/]|\\\\)/i.test(plugin) && !plugin.includes(";") && win32.isAbsolute(ca) ? { plugin, ca } : null;
+  }
+  const mac = platform === "darwin";
+  if (!mac && platform !== "linux") return null;
+  plugin ||= mac
+    ? posix.join(home, "Library/Application Support/BambuStudio/plugins/libbambu_networking.dylib")
+    : posix.join(home, ".var/app/com.bambulab.BambuStudio/config/BambuStudio/plugins/libbambu_networking.so");
+  ca ||= mac ? "/Applications/BambuStudio.app/Contents/Resources/cert/printer.cer" : "";
+  // ':' would split LD_LIBRARY_PATH
+  return posix.isAbsolute(plugin) && !plugin.includes(":") && posix.isAbsolute(ca) ? { plugin, ca } : null;
+}
+
+/** The helper's whole environment: a throwaway profile, and the plugin's folder for its dependencies. */
+export function previewEnv(plugin: string, profile: string, platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  if (platform !== "win32") return { HOME: profile, LD_LIBRARY_PATH: posix.dirname(plugin) };
+  const root = env.SystemRoot || "C:\\Windows";
+  return { USERPROFILE: profile, HOME: profile, TEMP: profile, TMP: profile, SystemRoot: root,
+    PATH: `${win32.dirname(plugin)};${win32.join(root, "System32")}` };
+}
+
+export function readPreview(config: PrinterConfig, plugin: string, profile: string, helper = helperPath()): Promise<Buffer | null> {
   return new Promise(resolve => {
-    const env = { HOME: profile, LD_LIBRARY_PATH: dirname(plugin) };
+    const env = previewEnv(plugin, profile);
     const child = execFile(helper, [plugin, profile], {
       cwd: profile, env, timeout: 22000, killSignal: "SIGKILL", maxBuffer: maxBytes, encoding: "buffer",
     }, (err, data) => resolve(err ? null : data));
@@ -55,13 +86,9 @@ export function validPreview(data: Buffer | null): boolean {
 }
 
 export async function capturePreview(config: PrinterConfig): Promise<Buffer | null> {
-  if (!previewTarget(config) || (!mac && process.platform !== "linux")) return null;
-  const plugin = process.env.BAMBU_PREVIEW_PLUGIN || (mac
-    ? join(homedir(), "Library/Application Support/BambuStudio/plugins/libbambu_networking.dylib")
-    : join(homedir(), ".var/app/com.bambulab.BambuStudio/config/BambuStudio/plugins/libbambu_networking.so"));
-  const ca = process.env.BAMBU_PREVIEW_CA || (mac
-    ? "/Applications/BambuStudio.app/Contents/Resources/cert/printer.cer" : "");
-  if (!isAbsolute(plugin) || plugin.includes(":") || !isAbsolute(ca)) return null;
+  const paths = previewTarget(config) ? previewPaths() : null;
+  if (!paths) return null;
+  const { plugin, ca } = paths;
   await verify(config, readFileSync(ca));
   const profile = mkdtempSync(join(tmpdir(), "bambu-preview-"));
   try {

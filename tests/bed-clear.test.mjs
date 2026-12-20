@@ -53,28 +53,31 @@ test('an unresolved printer never reaches the capture operation', async t => {
 
 test('real MCP capture uses configured executable and discards output on failure', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'bambu-camera-test-'));
-  const exe = join(dir, 'live-adapter');
-  const vars = ['BAMBU_STUDIO_CAMERA_CAPTURE', 'BAMBU_STUDIO_CAMERA_PRINTER'];
+  // The configured executable is node itself, so this runs on Windows too (no #! there). It gets the output path
+  // as its script argument; NODE_OPTIONS preloads the fixture, which does the capture and exits before that.
+  const exe = join(dir, 'live-adapter.cjs');
+  const vars = ['BAMBU_STUDIO_CAMERA_CAPTURE', 'BAMBU_STUDIO_CAMERA_PRINTER', 'NODE_OPTIONS'];
   const previous = vars.map(k => process.env[k]);
   t.after(async () => {
     vars.forEach((k, i) => previous[i] === undefined ? delete process.env[k] : process.env[k] = previous[i]);
     await rm(dir, { recursive: true, force: true });
   });
   const jpeg = Buffer.concat([Buffer.from('ffd8', 'hex'), Buffer.alloc(128), Buffer.from('ffd9', 'hex')]);
-  const script = `#!${process.execPath}\nif (process.env.BAMBU_CAMERA_HOST !== '192.168.1.100' || process.env.BAMBU_CAMERA_EXPECTED_SERIAL !== '00W' + '0'.repeat(12)) process.exit(2);\nrequire('node:fs').writeFileSync(process.argv[2],Buffer.from('${jpeg.toString('hex')}','hex'));`;
-  await writeFile(exe, script, { mode: 0o700 });
-  process.env.BAMBU_STUDIO_CAMERA_CAPTURE = exe;
+  const script = `if (process.env.BAMBU_CAMERA_HOST !== '192.168.1.100' || process.env.BAMBU_CAMERA_EXPECTED_SERIAL !== '00W' + '0'.repeat(12)) process.exit(2);\nrequire('node:fs').writeFileSync(process.argv[1],Buffer.from('${jpeg.toString('hex')}','hex'));\nprocess.exit(0);`;
+  await writeFile(exe, script);
+  process.env.BAMBU_STUDIO_CAMERA_CAPTURE = process.execPath;
+  process.env.NODE_OPTIONS = `--require ${JSON.stringify(exe)}`;
   process.env.BAMBU_STUDIO_CAMERA_PRINTER = 'fixture-x1';
   const client = await withTool(t);
   const call = () => client.callTool({ name: 'check_bed_clear', arguments: { printer: 'fixture-x1' } });
   const r = await call();
   assert.equal(r.structuredContent.evidence, 'live_frame');
   assert.equal(r.content[1].data, jpeg.toString('base64'));
-  await writeFile(exe, `${script}\nprocess.exit(1);`);
+  await writeFile(exe, script.replace('process.exit(0)', 'process.exit(1)'));
   const failed = await call();
   assert.deepEqual(failed.structuredContent, { bed_clearance: 'unknown', evidence: 'unavailable', plate: 'unknown', printer_plate_check: 'unknown' });
   assert.equal(failed.content.length, 1);
-  await writeFile(exe, `#!${process.execPath}\nconsole.error("BAMBU_CAMERA_CONNECT_90: private"); process.exit(1);`);
+  await writeFile(exe, `console.error("BAMBU_CAMERA_CONNECT_90: private"); process.exit(1);`);
   const retry = await call();
   assert.equal(retry.structuredContent.evidence, 'unavailable');
   assert.match(retry.content[0].text, /Play live video in Bambu Studio/);

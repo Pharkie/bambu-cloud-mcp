@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { pythonBin } from '../dist/python.js';
 import { access } from 'node:fs/promises';
 import test from 'node:test';
 import { BambuMQTTClient } from '../dist/mqtt-client.js';
@@ -9,7 +10,7 @@ const file = 'print.3mf';
 const colors = ['#123456', '#654321'];
 const meta = (color, id = 0) => JSON.stringify({ filament_colors: [color], filament_ids: [id] });
 const archive = (plates = {}) => async (_host, _code, _remote, local) => {
-  execFileSync('python3', ['-c', `import json, sys, zipfile
+  execFileSync(pythonBin(), ['-c', `import json, sys, zipfile
 with zipfile.ZipFile(sys.argv[1], 'w') as z:
     for plate, metadata in json.loads(sys.argv[2]).items():
         z.writestr(f'Metadata/plate_{plate}.gcode', '; fixture')
